@@ -125,8 +125,7 @@ pub fn prompt_language() -> Option<String> {
 /// template from a menu. Returns (template, lib_type); template is `None`
 /// for "no template" (a bare project, same as omitting --template).
 ///
-/// Same gating as toolchain.rs's compiler picker: never blocks where
-/// nothing could answer (no tty, --quiet, --dry-run) — falls back to no
+/// Never blocks where nothing could answer (no tty, --quiet, --dry-run) — falls back to no
 /// template silently. Esc/Ctrl+C during the prompt is treated the same way.
 pub fn prompt_template() -> (Option<String>, String) {
     let flags = crate::flags::get();

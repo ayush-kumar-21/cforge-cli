@@ -77,7 +77,7 @@ pub fn run() {
                 }
             }
             _ => {
-                if crate::platform::command_exists(&c_compiler()) {
+                if crate::platform::has_compiler(&c_compiler()) {
                     let bad_pin = if lang == "c" {
                         std_pin_status("CMAKE_C_STANDARD", |v| probe_std(&c_compiler(), &format!("-std=c{v}"), "c"))
                     } else {
@@ -85,7 +85,7 @@ pub fn run() {
                             probe_std(&cxx_compiler(), &format!("-std=c++{v}"), "c++")
                         })
                     };
-                    let version = run_capture(&c_compiler(), &["--version"]).unwrap_or_default();
+                    let version = crate::platform::compiler_version(&c_compiler()).unwrap_or_default();
                     let first_line = version.lines().next().unwrap_or("");
                     match bad_pin {
                         None => println!("{lang}: {} ({first_line})", green("ok")),

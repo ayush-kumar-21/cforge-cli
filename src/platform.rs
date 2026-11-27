@@ -269,10 +269,46 @@ pub fn detect_compilers() -> Vec<DetectedCompiler> {
     found
 }
 
+/// Splits a compiler setting into program and leading arguments: $CC may be
+/// a command line such as "ccache clang". An existing file is taken whole, so
+/// paths with spaces survive.
+pub fn command_parts(command: &str) -> (&str, Vec<&str>) {
+    if std::path::Path::new(command).is_file() {
+        return (command, Vec::new());
+    }
+    let mut words = command.split_whitespace();
+    (words.next().unwrap_or(command), words.collect())
+}
+
+/// Whether the program a compiler setting starts with can be run.
+pub fn has_compiler(command: &str) -> bool {
+    let program = command_parts(command).0;
+    command_exists(program) || std::path::Path::new(program).is_file()
+}
+
+/// `--version` output for a compiler setting.
+pub fn compiler_version(command: &str) -> Option<String> {
+    let (program, mut args) = command_parts(command);
+    args.push("--version");
+    run_capture(program, &args)
+}
+
+/// Whether installing a compiler is unnecessary: the selected one runs, or
+/// the machine has a default one anyway (a pin like "msvc" names something
+/// that isn't on PATH, and that must never trigger an install).
+fn compiler_present() -> bool {
+    let (gnu, llvm) = ("gcc", "clang");
+    has_compiler(&c_compiler())
+        || [gnu, llvm].iter().any(|c| command_exists(c))
+        || (os() != Os::Windows && command_exists("cc"))
+}
+
 /// Probes whether `compiler -std=<flag> -x <lang> -E -` accepts an empty
 /// input without erroring, same technique the original bash version used.
 pub fn probe_std(compiler: &str, std_flag: &str, lang: &str) -> bool {
-    let child = Command::new(compiler)
+    let (program, leading) = command_parts(compiler);
+    let child = Command::new(program)
+        .args(leading)
         .args([std_flag, "-x", lang, "-E", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -437,7 +473,7 @@ pub fn wait_for_xcode_clt() {
 }
 
 pub fn ensure_compiler() {
-    if command_exists(&c_compiler()) {
+    if compiler_present() {
         return;
     }
     match os() {

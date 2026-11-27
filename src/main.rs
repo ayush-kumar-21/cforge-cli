@@ -165,8 +165,8 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              Scaffolds a new project directory: creates <name>/, writes CMakeLists.txt,\n\
              creates the language's source directory plus build/, and enables it (default:\n\
              c — a project is always exactly one language).\n\n\
-             From an interactive terminal, anything you leave out (--lang, --template)\n\
-             is asked for with an arrow-key menu. A script, CI, or any non-interactive\n\
+             From an interactive terminal, leaving out --template shows a template menu,\n\
+             preceded by a language menu if --lang is missing too. A script, CI, or any non-interactive\n\
              shell gets the defaults instead: c, no template.\n\n\
              Options:\n\
              \x20\x20--lang <lang>      Language to enable: c|cpp|obj_c|obj_cpp\n\
@@ -428,11 +428,12 @@ fn main() {
             let lib_type = lib_type.unwrap_or_else(|| "static".to_string());
             templates::validate_lib_type(&lib_type);
 
-            // Whatever wasn't named on the command line is asked for,
-            // npm-create-style. Both prompts return nothing without a
+            // The language is asked for only when neither flag was given; the
+            // template whenever --template wasn't. Both prompts return nothing
+            // without a
             // terminal (a script, CI, --quiet, --dry-run) or on cancel, which
             // leaves the defaults: language "c", no template.
-            let lang = lang.or_else(templates::prompt_language);
+            let lang = if lang.is_none() && template.is_none() { templates::prompt_language() } else { lang };
             let (template, lib_type) = match template {
                 Some(t) => (Some(t), lib_type),
                 None => templates::prompt_template(),

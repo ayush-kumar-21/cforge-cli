@@ -156,6 +156,10 @@ pub fn resolve_binary(lang: &str, family: &str) -> String {
         ("c", "gcc") => platform::resolve_real_gnu_compiler("gcc").unwrap_or_else(|| "gcc".to_string()),
         ("cpp", "gcc") => platform::resolve_real_gnu_compiler("g++").unwrap_or_else(|| "g++".to_string()),
         ("cpp", "clang") => "clang++".to_string(),
+        // Family names `toolchain use` documents that aren't program names.
+        ("c", "apple-clang") => "clang".to_string(),
+        ("cpp", "apple-clang") => "clang++".to_string(),
+        (_, "msvc") => "cl".to_string(),
         ("c", "mingw") => "gcc".to_string(),
         ("cpp", "mingw") => "g++".to_string(),
         (_, other) => other.to_string(),

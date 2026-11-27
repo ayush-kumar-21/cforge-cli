@@ -17,6 +17,10 @@ looks in `build/`. Point it at `build/debug` or `build/release`. Otherwise it
 may fail to link, or silently link a stale library left in `build/`.
 
 Scripts that run a binary straight from `build/` need the mode folder too.
+`test`, `install`, `package`, and `clean` no longer reuse the last build's mode:
+after `build --profile release`, pass the same flag to them, or they act on
+debug (a debug package, if a debug build exists). If an old flat `build/` is
+left over, `build` warns you; `cforge clean --all` removes it.
 
 ### Compiler choice
 cforge now picks the compiler without asking: Clang on macOS, GCC on Linux and

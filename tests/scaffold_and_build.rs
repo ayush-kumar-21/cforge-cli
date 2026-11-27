@@ -275,6 +275,64 @@ fn setup_reruns_for_new_files_and_after_a_failure() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// Valid compiler settings that aren't a single program name on PATH must
+/// not look like "no compiler here", which starts a system-wide install.
+/// Dry-run, so a regression only prints the installer command.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a real toolchain"]
+fn launcher_and_family_name_compilers_do_not_start_an_install() {
+    let cforge = cforge_bin();
+    let base = scratch_dir("compiler_names");
+    assert_ok(&run(&cforge, &base, &["new", "proj", "--lang", "c"]), "scaffold");
+    let project_dir = base.join("proj");
+    let check = |what: &str, cc: Option<&str>| {
+        for args in [&["--dry-run", "build"][..], &["doctor"][..]] {
+            let mut cmd = Command::new(&cforge);
+            cmd.args(args).current_dir(&project_dir).stdin(Stdio::null());
+            if let Some(cc) = cc {
+                cmd.env("CC", cc);
+            }
+            let out = cmd.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            for installer in ["xcode-select --install", "apt-get", "build-essential", "winget"] {
+                assert!(!text.contains(installer), "{what} {args:?} started an install:\n{text}");
+            }
+            if args == ["doctor"] {
+                assert!(text.lines().any(|l| l.starts_with("c: ") && l.contains("ok")), "{what}:\n{text}");
+            }
+        }
+    };
+    check("CC with a launcher", Some("env cc"));
+    std::fs::write(project_dir.join("toolchain.txt"), "c=apple-clang\n").unwrap();
+    if cfg!(target_os = "macos") {
+        check("an apple-clang pin", None);
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A pre-0.2 flat build/ left behind holds stale output, so say so; and
+/// Finder or Git files in it must not make `clean --all` refuse.
+#[cfg(not(windows))]
+#[test]
+#[ignore = "builds a real project via cmake + a compiler"]
+fn leftover_flat_build_is_reported_and_dot_files_do_not_block_clean() {
+    let cforge = cforge_bin();
+    let base = scratch_dir("leftover_build");
+    assert_ok(&run(&cforge, &base, &["new", "proj", "--lang", "c", "--template", "console-app"]), "scaffold");
+    let project_dir = base.join("proj");
+    std::fs::write(project_dir.join("build/CMakeCache.txt"), "").unwrap();
+    let out = run(&cforge, &project_dir, &["build"]);
+    assert_ok(&out, "build");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("clean --all"), "no notice about the old flat build");
+
+    std::fs::remove_file(project_dir.join("build/CMakeCache.txt")).unwrap();
+    std::fs::write(project_dir.join("build/.DS_Store"), "").unwrap();
+    assert_ok(&run(&cforge, &project_dir, &["clean", "--all"]), "'clean --all' beside a .DS_Store");
+    assert!(!project_dir.join("build").exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// `cforge new --ffi rust` spans two build systems: cforge/CMake produces
 /// the shared library, then cargo links against it via a generated
 /// build.rs. Nothing else here exercises that handoff, and only running

@@ -755,6 +755,14 @@ pub fn build(targets: &[String]) -> Vec<TargetFile> {
         );
         std::process::exit(1);
     }
+    let root = std::path::PathBuf::from(Config::load().build_dir());
+    if root.join("CMakeCache.txt").is_file() && !crate::flags::get().quiet {
+        eprintln!(
+            "warning: {0}/ still holds output from an older cforge. New builds go to {0}/<mode>/, so anything \
+             directly in {0}/ is stale. Remove it with 'cforge clean --all'.",
+            root.display()
+        );
+    }
     let build_dir = &mode_dir();
     configure(build_dir);
 
@@ -825,7 +833,8 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
 fn looks_like_build_dir(dir: &Path) -> bool {
     dir.join("CMakeCache.txt").is_file()
         || fs::read_dir(dir).is_ok_and(|entries| {
-            entries.flatten().all(|e| {
+            // Finder and Git drop these into folders; they say nothing.
+            entries.flatten().filter(|e| e.file_name() != ".DS_Store" && e.file_name() != ".gitignore").all(|e| {
                 use crate::flags::Profile::{Debug, RelWithDebInfo, Release};
                 [Debug, Release, RelWithDebInfo].iter().any(|m| e.file_name() == m.dir_name())
             })

@@ -165,9 +165,9 @@ directory plus `build/`, and records it in `langs.txt`. A project is always
 exactly one language at creation — see [`lang add`](#languages) to grow into
 more afterward, deliberately.
 
-**From an interactive terminal, whatever you leave out is asked for** with an
-arrow-key menu: the language if there's no `--lang`, and the template (which can
-be `none`) if there's no `--template`. A project is always exactly one language.
+**From an interactive terminal, arrow-key menus ask for what you leave out:**
+the template (which can be `none`) if there's no `--template`, preceded by the
+language if you gave neither flag. With only `--template`, the language is `c`. A project is always exactly one language.
 
 Anywhere without a terminal — a script, CI, a pipe — there are no menus: the
 language is `c` unless given, with no template.
