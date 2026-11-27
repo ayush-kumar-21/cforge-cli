@@ -720,6 +720,18 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
     }
 }
 
+/// Whether `clean --all` may delete `build`: it must resolve to a folder
+/// strictly inside `project` that doesn't hold any of the `keep` folders.
+fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
+    let (Ok(project), Ok(target)) = (fs::canonicalize(project), fs::canonicalize(project.join(build))) else {
+        return false;
+    };
+    !build.is_empty()
+        && target != project
+        && target.starts_with(&project)
+        && !keep.iter().any(|dir| fs::canonicalize(project.join(dir)).is_ok_and(|d| d.starts_with(&target)))
+}
+
 pub fn clean(all: bool) {
     let root = std::path::PathBuf::from(Config::load().build_dir());
     let build_dir = if all { root.clone() } else { mode_dir() };
@@ -730,6 +742,17 @@ pub fn clean(all: bool) {
         return;
     }
     if all {
+        let cfg = Config::load();
+        let mut keep = vec![cfg.paths.headers.as_str()];
+        keep.extend(["c", "cpp", "obj_c", "obj_cpp"].map(|lang| cfg.src_dir(lang)));
+        if !safe_to_remove(Path::new("."), cfg.build_dir(), &keep) {
+            eprintln!(
+                "Error: refusing to delete build directory '{}': it must be a folder inside the project that holds no sources.",
+                cfg.build_dir()
+            );
+            eprintln!("  Check 'build' in .cforge.toml. If that folder really is disposable, delete it by hand.");
+            std::process::exit(1);
+        }
         if crate::flags::get().dry_run {
             println!("+ rm -rf {}", root.display());
             return;
@@ -931,6 +954,31 @@ pub fn search(query: &str) {
             Command::new("apk").args(["search", query]).status().ok();
         }
         PkgManager::Winget | PkgManager::None => {}
+    }
+}
+
+#[cfg(test)]
+mod clean_tests {
+    use super::*;
+
+    /// `paths.build` comes from the project's .cforge.toml and `clean --all`
+    /// deletes it recursively.
+    #[test]
+    fn clean_all_only_deletes_a_dedicated_folder_inside_the_project() {
+        let base = std::env::temp_dir().join(format!("cforge_test_cleanall_{}", std::process::id()));
+        let project = base.join("project");
+        for dir in ["project/src", "project/include", "project/build", "project/out/debug", "outside"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let keep = ["src", "include"];
+        for good in ["build", "out/debug"] {
+            assert!(safe_to_remove(&project, good, &keep), "{good} was refused");
+        }
+        let outside = base.join("outside").display().to_string();
+        for bad in ["", ".", "..", "../outside", "src", "include", "build/..", outside.as_str()] {
+            assert!(!safe_to_remove(&project, bad, &keep), "'{bad}' would have been deleted");
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 }
 

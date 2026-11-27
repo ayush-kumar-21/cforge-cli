@@ -24,10 +24,30 @@ fn write_toolchain_file(entries: &[(String, String)]) {
     platform::write_file(Path::new(TOOLCHAIN_FILE), &content);
 }
 
-/// Looks up the compiler override `build::configure` should pass to cmake
-/// for a given cforge language ("c"/"cpp"), or `None` for platform default.
+/// A pin may be a name looked up on PATH, or an absolute path outside the
+/// project. toolchain.txt ships with the project and cforge *runs* what it
+/// names (even for `doctor`), so a relative path or one inside the project
+/// would let a checkout choose its own program.
+fn is_safe_pin(pin: &str, project: &Path) -> bool {
+    if !pin.contains(['/', '\\']) {
+        return true;
+    }
+    let path = Path::new(pin);
+    let resolve = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    path.is_absolute() && !path.starts_with(project) && !resolve(path).starts_with(resolve(project))
+}
+
+/// The compiler pinned for a cforge language ("c"/"cpp"), or `None` for the
+/// platform default.
 pub fn compiler_for(lang: &str) -> Option<String> {
-    read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)
+    let pin = read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)?;
+    let project = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    if !is_safe_pin(&pin, &project) {
+        eprintln!("Error: {TOOLCHAIN_FILE} pins {lang} to '{pin}', a relative path or one inside this project.");
+        eprintln!("  Use a compiler name or a path outside the project, or run 'cforge toolchain default'.");
+        std::process::exit(1);
+    }
+    Some(pin)
 }
 
 pub fn list() {
@@ -221,6 +241,21 @@ mod tests {
             assert_eq!(compiler_for("c"), Some("gcc".to_string()));
             assert_eq!(compiler_for("cpp"), None);
         });
+    }
+
+    /// toolchain.txt comes with the project, and even `doctor` runs the
+    /// compiler it names, so it must not point at a program in the project.
+    #[test]
+    fn pins_cannot_point_at_a_program_inside_the_project() {
+        let project = std::env::temp_dir();
+        let inside = project.join("evil").display().to_string();
+        for bad in ["./evil", "tools/cc", "..\\evil.exe", inside.as_str()] {
+            assert!(!is_safe_pin(bad, &project), "{bad} was accepted");
+        }
+        let outside = if cfg!(windows) { "C:\\LLVM\\bin\\clang.exe" } else { "/usr/bin/clang" };
+        for good in ["gcc", "clang", "gcc-14", "apple-clang", outside] {
+            assert!(is_safe_pin(good, &project), "{good} was rejected");
+        }
     }
 
     #[test]
