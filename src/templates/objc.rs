@@ -94,7 +94,7 @@ fn scaffold_cli(cfg: &Config, project_name: &str) {
     let dir = Path::new(cfg.src_dir("obj_c")).join(project_name);
     scaffold_files(&dir, &[("main.m", CLI_MAIN), ("commands.h", CLI_COMMANDS_H), ("commands.m", CLI_COMMANDS_M)]);
     crate::platform::status(&format!(
-        "Scaffolded 'cli' template into {}/ — build with 'cforge build', run with 'cforge run {project_name}'.",
+        "Scaffolded 'console-app' template into {}/ — build with 'cforge build', run with 'cforge run {project_name}'.",
         dir.display()
     ));
 }
@@ -225,7 +225,7 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
     scaffold_files(&test_dir, &[("test_main.m", &test_main)]);
 
     crate::platform::status(&format!(
-        "Scaffolded 'test' template: app at {}/, tests at {}/ — run with 'cforge test' (or 'cforge run {project_name}_test' directly).",
+        "Scaffolded 'tested-app' template: app at {}/, tests at {}/ — run with 'cforge test' (or 'cforge run {project_name}_test' directly).",
         app_dir.display(),
         test_dir.display()
     ));
@@ -249,18 +249,18 @@ fn scaffold_server(cfg: &Config, project_name: &str) {
     let server_m = format!("#include <string.h>\n{}", c::SERVER_C);
     scaffold_files(&dir, &[("main.m", main_m), ("server.h", c::SERVER_H), ("server.m", &server_m)]);
     crate::platform::status(&format!(
-        "Scaffolded 'server' template (TCP echo server) into {}/ — build with 'cforge build', run with 'cforge run {project_name} -- 8080'.",
+        "Scaffolded 'network-service' template (TCP echo server) into {}/ — build with 'cforge build', run with 'cforge run {project_name} -- 8080'.",
         dir.display()
     ));
 }
 
 pub fn scaffold(cfg: &Config, template: &str, project_name: &str, lib_type: &str) {
     match template {
-        "cli" => scaffold_cli(cfg, project_name),
-        "lib" => scaffold_lib(cfg, project_name, lib_type),
-        "header-lib" => scaffold_header_lib(cfg, project_name),
-        "test" => scaffold_test(cfg, project_name),
-        "server" => scaffold_server(cfg, project_name),
+        "console-app" => scaffold_cli(cfg, project_name),
+        "library" => scaffold_lib(cfg, project_name, lib_type),
+        "header-only-library" => scaffold_header_lib(cfg, project_name),
+        "tested-app" => scaffold_test(cfg, project_name),
+        "network-service" => scaffold_server(cfg, project_name),
         _ => unreachable!("validate_template already rejected anything else"),
     }
 }

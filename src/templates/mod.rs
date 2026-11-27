@@ -8,8 +8,9 @@
 //! Every one of cforge's CMake languages (c, cpp, obj_c, obj_cpp) gets its
 //! own native implementation of the same five real-world categories
 //! (cookiecutter-cpp-lib/-app, cmake-init, etc. all ship these): an app
-//! (cli), a compiled library (lib), a header-only library (header-lib), a
-//! unit-tested app (test), and a minimal network app (server) — see the
+//! (console-app), a compiled library (library), a header-only library
+//! (header-only-library), a unit-tested app (tested-app), and a minimal
+//! network app (network-service) — see the
 //! `c`/`cpp`/`objc`/`objcpp` submodules. `rust` is separate: cforge
 //! doesn't build Rust via CMake, `new-rust-app` just hands off to cargo,
 //! so its templates use cargo/crates.io idioms instead (clap, std::net,
@@ -30,13 +31,28 @@ use crate::platform;
 use std::io::IsTerminal;
 use std::path::Path;
 
-pub const TEMPLATES: &[&str] = &["cli", "lib", "header-lib", "test", "server"];
+pub const TEMPLATES: &[&str] = &["console-app", "library", "header-only-library", "tested-app", "network-service"];
 pub const LIB_TYPES: &[&str] = &["static", "shared"];
 
-pub fn validate_template(name: &str) {
-    if !TEMPLATES.contains(&name) {
-        crate::usage_error(&format!("unknown --template '{name}' (expected: {})", TEMPLATES.join("|")));
-    }
+/// Pre-0.2 names, still accepted so existing scripts keep working.
+const OLD_NAMES: &[(&str, &str)] = &[
+    ("cli", "console-app"),
+    ("lib", "library"),
+    ("header-lib", "header-only-library"),
+    ("test", "tested-app"),
+    ("server", "network-service"),
+];
+
+/// The current name for `name`, whether it is already current or an old one.
+pub fn canonical_template(name: &str) -> Option<&'static str> {
+    let name = OLD_NAMES.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| new);
+    TEMPLATES.iter().find(|t| **t == name).copied()
+}
+
+pub fn validate_template(name: &str) -> &'static str {
+    canonical_template(name).unwrap_or_else(|| {
+        crate::usage_error(&format!("unknown --template '{name}' (expected: {})", TEMPLATES.join("|")))
+    })
 }
 
 pub fn validate_lib_type(kind: &str) {
@@ -75,7 +91,7 @@ fn make_dir(dir: &Path) {
 /// doesn't build Rust projects itself, `new-rust-app` is a separate,
 /// non-CMake path.
 ///
-/// Same gating as `prompt_choice` below: never blocks where nothing could
+/// Same gating as `prompt_template` below: never blocks where nothing could
 /// answer (no tty, --quiet, --dry-run) — `None` means "fall back to the
 /// existing default", same as a cancelled prompt.
 pub fn prompt_language() -> Option<String> {
@@ -98,7 +114,7 @@ pub fn prompt_language() -> Option<String> {
 /// Same gating as toolchain.rs's compiler picker: never blocks where
 /// nothing could answer (no tty, --quiet, --dry-run) — falls back to no
 /// template silently. Esc/Ctrl+C during the prompt is treated the same way.
-pub fn prompt_choice() -> (Option<String>, String) {
+pub fn prompt_template() -> (Option<String>, String) {
     let flags = crate::flags::get();
     let interactive = std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run;
     if !interactive {
@@ -122,7 +138,7 @@ pub fn prompt_choice() -> (Option<String>, String) {
     }
     let template = TEMPLATES[idx - 1].to_string();
 
-    let lib_type = if template == "lib" {
+    let lib_type = if template == "library" {
         let k = dialoguer::Select::new()
             .with_prompt("Library type")
             .items(LIB_TYPES)
@@ -151,5 +167,25 @@ pub fn scaffold(template: &str, project_name: &str, lib_type: &str, lang: &str) 
         "obj_c" => objc::scaffold(&cfg, template, project_name, lib_type),
         "obj_cpp" => objcpp::scaffold(&cfg, template, project_name, lib_type),
         _ => unreachable!("main.rs only calls this for c/cpp/obj_c/obj_cpp"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_and_new_template_names_resolve_to_the_new_name() {
+        for (old, new) in [
+            ("cli", "console-app"),
+            ("lib", "library"),
+            ("header-lib", "header-only-library"),
+            ("test", "tested-app"),
+            ("server", "network-service"),
+        ] {
+            assert_eq!(canonical_template(old), Some(new));
+            assert_eq!(canonical_template(new), Some(new));
+        }
+        assert_eq!(canonical_template("nope"), None);
     }
 }

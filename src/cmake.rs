@@ -281,7 +281,7 @@ endif()
 # add_lang_apps (one directory of files -> one executable/library) below.
 function(link_extra_libs exec_name needs_foundation)
     if(WIN32)
-        # Winsock, needed by the `--template server` starter (BSD-socket
+        # Winsock, needed by the `--template network-service` starter (BSD-socket
         # calls under WSAStartup). Always present in the Windows SDK/MinGW,
         # so linking it into every target is harmless for the rest.
         target_link_libraries(${exec_name} ws2_32)
@@ -318,9 +318,9 @@ endfunction()
 # Two directory conventions, both used by `cforge new --template`, change
 # what gets built instead of an executable:
 #  - a ".cforge_lib" marker file inside the directory (content: STATIC or
-#    SHARED) makes it a library instead (`--template lib`);
+#    SHARED) makes it a library instead (`--template library`);
 #  - a directory name ending in "_test" is additionally registered with
-#    CTest via add_test (`--template test`) — ctest is already enabled by
+#    CTest via add_test (`--template tested-app`) — ctest is already enabled by
 #    `enable_testing()` above.
 function(add_lang_apps src_dir ext needs_foundation)
     # IS_DIRECTORY/EXISTS in if() only have well-defined behavior with an
@@ -401,7 +401,7 @@ if(ALL_FFI_LIB_TARGETS)
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib)
 endif()
-# `--template lib` targets (add_lang_apps' .cforge_lib marker), separate
+# `--template library` targets (add_lang_apps' .cforge_lib marker), separate
 # from the FFI shared libraries above since those are always SHARED.
 if(ALL_LIB_TARGETS)
     install(TARGETS ${ALL_LIB_TARGETS}
@@ -500,11 +500,11 @@ mod tests {
         assert_eq!(parse_cmake_var(&out, "CMAKE_CXX_STANDARD"), Some("20".to_string()));
     }
 
-    /// Locks in the CMake-generation support the `--template lib`/`test`/
+    /// Locks in the CMake-generation support the `--template library`/`test`/
     /// `server` templates depend on: a `.cforge_lib` marker builds a
     /// library instead of an executable, a `*_test` app dir is registered
     /// with `add_test`, and ws2_32 is linked on Windows for the socket
-    /// code in `--template server`.
+    /// code in `--template network-service`.
     #[test]
     fn generated_cmakelists_supports_lib_test_and_server_templates() {
         let out = generate_cmakelists("demo");

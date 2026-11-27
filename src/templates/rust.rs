@@ -19,18 +19,12 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::process::Command;
 
-pub const TEMPLATES: &[&str] = &["cli", "lib", "header-lib", "test", "server"];
+use super::TEMPLATES;
 
-pub fn validate_template(name: &str) {
-    if !TEMPLATES.contains(&name) {
-        crate::usage_error(&format!("unknown --template '{name}' (expected: {})", TEMPLATES.join("|")));
-    }
-}
-
-/// Same gating/behavior as `templates::prompt_choice` for the C-family
+/// Same gating/behavior as `templates::prompt_template` for the C-family
 /// languages: never blocks where nothing could answer, falls back to no
 /// template (a bare `cargo new`) silently.
-pub fn prompt_choice() -> Option<String> {
+pub fn prompt_template() -> Option<String> {
     let flags = crate::flags::get();
     let interactive = std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run;
     if !interactive {
@@ -246,11 +240,11 @@ fn main() -> std::io::Result<()> {
 pub fn scaffold(project_name: &str, template: &str) {
     let dir = Path::new(project_name);
     match template {
-        "cli" => scaffold_cli(dir, project_name),
-        "lib" => scaffold_lib(dir, project_name),
-        "header-lib" => scaffold_header_lib(dir, project_name),
-        "test" => scaffold_test(dir, project_name),
-        "server" => scaffold_server(dir, project_name),
+        "console-app" => scaffold_cli(dir, project_name),
+        "library" => scaffold_lib(dir, project_name),
+        "header-only-library" => scaffold_header_lib(dir, project_name),
+        "tested-app" => scaffold_test(dir, project_name),
+        "network-service" => scaffold_server(dir, project_name),
         _ => unreachable!("validate_template already rejected anything else"),
     }
     platform::status(&format!(
