@@ -62,7 +62,7 @@ pub fn get_cmake_var(path: &Path, var: &str) -> Option<String> {
 
 pub fn latest_c_std() -> Option<String> {
     for s in ["23", "17", "11"] {
-        if probe_std(c_compiler(), &format!("-std=c{s}"), "c") {
+        if probe_std(&c_compiler(), &format!("-std=c{s}"), "c") {
             return Some(s.to_string());
         }
     }
@@ -71,7 +71,7 @@ pub fn latest_c_std() -> Option<String> {
 
 pub fn latest_cxx_std() -> Option<String> {
     for s in ["26", "23", "20", "17", "14", "11"] {
-        if probe_std(cxx_compiler(), &format!("-std=c++{s}"), "c++") {
+        if probe_std(&cxx_compiler(), &format!("-std=c++{s}"), "c++") {
             return Some(s.to_string());
         }
     }
@@ -80,7 +80,7 @@ pub fn latest_cxx_std() -> Option<String> {
 
 pub fn latest_objc_std() -> Option<String> {
     for s in ["23", "17", "11"] {
-        if probe_std(c_compiler(), &format!("-std=c{s}"), "objective-c") {
+        if probe_std(&c_compiler(), &format!("-std=c{s}"), "objective-c") {
             return Some(s.to_string());
         }
     }
@@ -89,7 +89,7 @@ pub fn latest_objc_std() -> Option<String> {
 
 pub fn latest_objcxx_std() -> Option<String> {
     for s in ["26", "23", "20", "17", "14", "11"] {
-        if probe_std(cxx_compiler(), &format!("-std=c++{s}"), "objective-c++") {
+        if probe_std(&cxx_compiler(), &format!("-std=c++{s}"), "objective-c++") {
             return Some(s.to_string());
         }
     }
@@ -112,14 +112,14 @@ fn resolve_std(val: &str, latest: fn() -> Option<String>, kind: &str, probe: imp
 }
 
 pub fn set_c_std(cmake_file: &Path, val: &str) {
-    let resolved = resolve_std(val, latest_c_std, "C", |v| probe_std(c_compiler(), &format!("-std=c{v}"), "c"));
+    let resolved = resolve_std(val, latest_c_std, "C", |v| probe_std(&c_compiler(), &format!("-std=c{v}"), "c"));
     set_cmake_var(cmake_file, "CMAKE_C_STANDARD", &resolved);
     crate::platform::status(&format!("Pinned CMAKE_C_STANDARD={resolved} in CMakeLists.txt"));
 }
 
 pub fn set_cxx_std(cmake_file: &Path, val: &str) {
     let resolved =
-        resolve_std(val, latest_cxx_std, "C++", |v| probe_std(cxx_compiler(), &format!("-std=c++{v}"), "c++"));
+        resolve_std(val, latest_cxx_std, "C++", |v| probe_std(&cxx_compiler(), &format!("-std=c++{v}"), "c++"));
     set_cmake_var(cmake_file, "CMAKE_CXX_STANDARD", &resolved);
     crate::platform::status(&format!("Pinned CMAKE_CXX_STANDARD={resolved} in CMakeLists.txt"));
 }
@@ -130,7 +130,7 @@ pub fn set_objc_std(cmake_file: &Path, val: &str) {
         std::process::exit(3);
     }
     let resolved = resolve_std(val, latest_objc_std, "Objective-C", |v| {
-        probe_std(c_compiler(), &format!("-std=c{v}"), "objective-c")
+        probe_std(&c_compiler(), &format!("-std=c{v}"), "objective-c")
     });
     set_cmake_var(cmake_file, "CMAKE_OBJC_STANDARD", &resolved);
     crate::platform::status(&format!("Pinned CMAKE_OBJC_STANDARD={resolved} in CMakeLists.txt"));
@@ -142,7 +142,7 @@ pub fn set_objcxx_std(cmake_file: &Path, val: &str) {
         std::process::exit(3);
     }
     let resolved = resolve_std(val, latest_objcxx_std, "Objective-C++", |v| {
-        probe_std(cxx_compiler(), &format!("-std=c++{v}"), "objective-c++")
+        probe_std(&cxx_compiler(), &format!("-std=c++{v}"), "objective-c++")
     });
     set_cmake_var(cmake_file, "CMAKE_OBJCXX_STANDARD", &resolved);
     crate::platform::status(&format!("Pinned CMAKE_OBJCXX_STANDARD={resolved} in CMakeLists.txt"));

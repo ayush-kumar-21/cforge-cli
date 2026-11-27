@@ -259,40 +259,22 @@ fn read_libs() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `cforge toolchain use <lang> <compiler>` (toolchain.rs) records a
-/// compiler *family* (gcc/clang/mingw/msvc/apple-clang) in toolchain.txt;
-/// `resolve_binary` turns that into the real binary name (g++ vs gcc,
-/// clang++ vs clang, and the real Homebrew gcc-NN on macOS instead of
-/// Apple clang's `gcc` alias). Absent an override, cmake picks its own
-/// default (PKG_CONFIG_PATH env var, set by the caller, covers macOS).
-fn compiler_override(lang: &str) -> Option<String> {
-    crate::toolchain::compiler_for(lang).map(|family| crate::toolchain::resolve_binary(lang, &family))
-}
-
 fn configure_extra_args() -> Vec<String> {
     let mut args = Vec::new();
-    let libs = read_libs();
-
-    let c = compiler_override("c");
-    let cxx = compiler_override("cpp");
-
-    match os() {
-        Os::Windows => {
-            args.push("-G".to_string());
-            args.push("Ninja".to_string());
-            args.push(format!("-DCMAKE_C_COMPILER={}", c.unwrap_or_else(|| platform::c_compiler().to_string())));
-            args.push(format!("-DCMAKE_CXX_COMPILER={}", cxx.unwrap_or_else(|| platform::cxx_compiler().to_string())));
-            if !libs.is_empty() {
-                args.push(format!("-DCMAKE_TOOLCHAIN_FILE={}", vcpkg_toolchain_file().display()));
-            }
+    if os() == Os::Windows {
+        args.push("-G".to_string());
+        args.push("Ninja".to_string());
+        if !read_libs().is_empty() {
+            args.push(format!("-DCMAKE_TOOLCHAIN_FILE={}", vcpkg_toolchain_file().display()));
         }
-        _ => {
-            if let Some(c) = c {
-                args.push(format!("-DCMAKE_C_COMPILER={c}"));
-            }
-            if let Some(cxx) = cxx {
-                args.push(format!("-DCMAKE_CXX_COMPILER={cxx}"));
-            }
+    }
+    for (var, compiler) in
+        [("CMAKE_C_COMPILER", platform::c_compiler()), ("CMAKE_CXX_COMPILER", platform::cxx_compiler())]
+    {
+        // A $CC like "ccache gcc" is a command line, not a program. CMake
+        // splits that itself when it reads the variable, so leave it alone.
+        if command_exists(&compiler) || Path::new(&compiler).is_file() {
+            args.push(format!("-D{var}={compiler}"));
         }
     }
     args

@@ -57,11 +57,11 @@ pub fn run() {
                 if ok {
                     let bad_pin = if lang == "obj_c" {
                         std_pin_status("CMAKE_OBJC_STANDARD", |v| {
-                            probe_std(c_compiler(), &format!("-std=c{v}"), "objective-c")
+                            probe_std(&c_compiler(), &format!("-std=c{v}"), "objective-c")
                         })
                     } else {
                         std_pin_status("CMAKE_OBJCXX_STANDARD", |v| {
-                            probe_std(cxx_compiler(), &format!("-std=c++{v}"), "objective-c++")
+                            probe_std(&cxx_compiler(), &format!("-std=c++{v}"), "objective-c++")
                         })
                     };
                     match bad_pin {
@@ -77,15 +77,15 @@ pub fn run() {
                 }
             }
             _ => {
-                if crate::platform::command_exists(c_compiler()) {
+                if crate::platform::command_exists(&c_compiler()) {
                     let bad_pin = if lang == "c" {
-                        std_pin_status("CMAKE_C_STANDARD", |v| probe_std(c_compiler(), &format!("-std=c{v}"), "c"))
+                        std_pin_status("CMAKE_C_STANDARD", |v| probe_std(&c_compiler(), &format!("-std=c{v}"), "c"))
                     } else {
                         std_pin_status("CMAKE_CXX_STANDARD", |v| {
-                            probe_std(cxx_compiler(), &format!("-std=c++{v}"), "c++")
+                            probe_std(&cxx_compiler(), &format!("-std=c++{v}"), "c++")
                         })
                     };
-                    let version = run_capture(c_compiler(), &["--version"]).unwrap_or_default();
+                    let version = run_capture(&c_compiler(), &["--version"]).unwrap_or_default();
                     let first_line = version.lines().next().unwrap_or("");
                     match bad_pin {
                         None => println!("{lang}: {} ({first_line})", green("ok")),
