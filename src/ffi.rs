@@ -152,18 +152,18 @@ fn scaffold_rust_crate(project_name: &str, ident: &str, cfg: &Config) {
     let headers_dir = &cfg.paths.headers;
     let build_rs = format!(
         "fn main() {{\n\
-         \x20\x20\x20\x20// Assumes 'cforge build' has already produced {build_dir}/ with\n\
-         \x20\x20\x20\x20// lib{ident}.so / lib{ident}.dylib / {ident}.dll. Adjust the search\n\
-         \x20\x20\x20\x20// path if your CMake output directory differs.\n\
+         \x20\x20\x20\x20// Links the C++ library from the matching mode: run 'cforge build' for\n\
+         \x20\x20\x20\x20// debug, or 'cforge build --release' before 'cargo build --release'.\n\
          \x20\x20\x20\x20let manifest_dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n\
-         \x20\x20\x20\x20let lib_dir = std::path::Path::new(&manifest_dir).join(\"..\").join(\"{build_dir}\");\n\
+         \x20\x20\x20\x20let mode = std::env::var(\"PROFILE\").unwrap();\n\
+         \x20\x20\x20\x20let lib_dir = std::path::Path::new(&manifest_dir).join(\"..\").join(\"{build_dir}\").join(&mode);\n\
          \x20\x20\x20\x20println!(\"cargo:rustc-link-search=native={{}}\", lib_dir.display());\n\
          \x20\x20\x20\x20println!(\"cargo:rustc-link-lib=dylib={ident}\");\n\
          \x20\x20\x20\x20if std::env::var(\"CARGO_CFG_TARGET_OS\").as_deref() != Ok(\"windows\") {{\n\
          \x20\x20\x20\x20\x20\x20\x20\x20println!(\"cargo:rustc-link-arg=-Wl,-rpath,{{}}\", lib_dir.display());\n\
          \x20\x20\x20\x20}}\n\
          \x20\x20\x20\x20println!(\"cargo:rerun-if-changed=../{headers_dir}/{ident}_ffi.h\");\n\
-         \x20\x20\x20\x20println!(\"cargo:rerun-if-changed=../{build_dir}\");\n\
+         \x20\x20\x20\x20println!(\"cargo:rerun-if-changed=../{build_dir}/{{mode}}\");\n\
          }}\n"
     );
     platform::write_new(&bindings_dir.join("build.rs"), &build_rs);

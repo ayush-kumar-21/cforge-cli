@@ -55,12 +55,21 @@ fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
 
 pub fn compdb() {
     ensure_cmake();
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
-    platform::create_dir_all(build_dir).ok();
+    let build_dir = &Config::load().mode_dir(crate::flags::get().mode());
+    platform::create_dir_all(build_dir).unwrap_or_else(|e| {
+        eprintln!("Error: could not create {}: {e}", build_dir.display());
+        std::process::exit(1);
+    });
+    // Absolute, because the mode folder is nested at least two levels deep.
+    let source_dir = std::env::current_dir().unwrap_or_else(|e| {
+        eprintln!("Error: could not determine the current directory: {e}");
+        std::process::exit(1);
+    });
+    crate::cmake::generate_cforge_config();
     platform::run_or_die_in(
         build_dir,
         "cmake",
-        &["..", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+        &[&source_dir.to_string_lossy(), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
         "cmake configure failed",
     );
     if crate::flags::get().dry_run {

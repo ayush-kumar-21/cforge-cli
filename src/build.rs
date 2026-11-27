@@ -507,9 +507,7 @@ fn configure(build_dir: &Path) {
 
     let flags = crate::flags::get();
     let mut args = configure_extra_args();
-    if let Some(profile) = flags.profile {
-        args.push(format!("-DCMAKE_BUILD_TYPE={}", profile.cmake_value()));
-    }
+    args.push(format!("-DCMAKE_BUILD_TYPE={}", flags.mode().cmake_value()));
 
     // Not "..": a configured build directory can be nested ("out/debug"),
     // and one `..` from there is not the source tree.
@@ -595,7 +593,7 @@ fn build_named_target(build_dir: &Path, target: &str) {
 /// order they were built, so callers like `run()` can reuse the
 /// resolution instead of re-scanning the filesystem.
 pub fn build(targets: &[String]) -> Vec<TargetFile> {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = &mode_dir();
     configure(build_dir);
 
     let resolved: Vec<TargetFile> = if targets.is_empty() {
@@ -632,7 +630,7 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
     });
 
     let exe_name = target_name(&target_file);
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = &mode_dir();
     let exe = build_dir.join(&exe_name);
 
     if crate::flags::get().dry_run {
@@ -642,11 +640,11 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
 
     let exe_win = build_dir.join(format!("{exe_name}.exe"));
     let exe_path = if exe.is_file() {
-        exe
+        exe.clone()
     } else if exe_win.is_file() {
         exe_win
     } else {
-        eprintln!("Error: could not find executable 'build/{exe_name}' after building.");
+        eprintln!("Error: could not find executable '{}' after building.", exe.display());
         std::process::exit(1);
     };
 
@@ -662,33 +660,44 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
 }
 
 pub fn clean(all: bool) {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
-    if !build_dir.exists() {
-        platform::status("Nothing to clean (no build/ directory).");
+    let root = std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = if all { root.clone() } else { mode_dir() };
+    // Without --all, a mode that was never configured has nothing for CMake
+    // to clean.
+    if !build_dir.exists() || (!all && !build_dir.join("CMakeCache.txt").exists()) {
+        platform::status(&format!("Nothing to clean in {}/.", build_dir.display()));
         return;
     }
     if all {
         if crate::flags::get().dry_run {
-            println!("+ rm -rf {}", build_dir.display());
+            println!("+ rm -rf {}", root.display());
             return;
         }
-        fs::remove_dir_all(build_dir).unwrap_or_else(|e| {
-            eprintln!("Error: could not remove {}: {e}", build_dir.display());
+        fs::remove_dir_all(&root).unwrap_or_else(|e| {
+            eprintln!("Error: could not remove {}: {e}", root.display());
             std::process::exit(1);
         });
-        platform::status("Removed build/ (including the CMake cache).");
+        platform::status(&format!("Removed {}/ (every mode, including CMake caches).", root.display()));
     } else {
-        platform::run_or_die_in(build_dir, "cmake", &["--build", ".", "--target", "clean"], "clean failed");
-        platform::status("Cleaned build outputs (CMake cache kept).");
+        platform::run_or_die_in(&build_dir, "cmake", &["--build", ".", "--target", "clean"], "clean failed");
+        platform::status(&format!("Cleaned build outputs in {}/ (CMake cache kept).", build_dir.display()));
     }
+}
+
+/// The selected mode's folder, e.g. build/debug.
+fn mode_dir() -> std::path::PathBuf {
+    Config::load().mode_dir(crate::flags::get().mode())
 }
 
 /// Named `run_tests` rather than `test` to avoid any confusion with
 /// `#[cfg(test)]` in this same file.
 pub fn run_tests(filter: Option<&str>) {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = &mode_dir();
     if !build_dir.join("CMakeCache.txt").exists() {
-        eprintln!("Error: no configured build in build/ — run 'cforge build' first.");
+        eprintln!(
+            "Error: no configured build in {}/ — run 'cforge build' first, with the same --release/--profile.",
+            build_dir.display()
+        );
         std::process::exit(1);
     }
     let flags = crate::flags::get();
@@ -701,10 +710,8 @@ pub fn run_tests(filter: Option<&str>) {
         args.push("-j".to_string());
         args.push(jobs.to_string());
     }
-    if let Some(profile) = flags.profile {
-        args.push("--build-config".to_string());
-        args.push(profile.cmake_value().to_string());
-    }
+    args.push("--build-config".to_string());
+    args.push(flags.mode().cmake_value().to_string());
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if !platform::run_in(build_dir, "ctest", &arg_refs) {
         std::process::exit(1);

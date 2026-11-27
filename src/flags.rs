@@ -24,6 +24,15 @@ impl Profile {
             Profile::RelWithDebInfo => "RelWithDebInfo",
         }
     }
+
+    /// Folder under the build directory that holds this mode's output.
+    pub fn dir_name(&self) -> &'static str {
+        match self {
+            Profile::Debug => "debug",
+            Profile::Release => "release",
+            Profile::RelWithDebInfo => "relwithdebinfo",
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -38,12 +47,20 @@ pub struct Flags {
     pub dry_run: bool,
 }
 
+impl Flags {
+    /// The build mode in effect: debug unless asked otherwise.
+    pub fn mode(&self) -> Profile {
+        self.profile.unwrap_or(Profile::Debug)
+    }
+}
+
 /// Pulls every recognized global flag out of `args` regardless of where it
 /// appears, returning the flags plus whatever tokens remain (the command
 /// word and its own arguments), in their original relative order.
 pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
     let mut f = Flags::default();
     let mut rest = Vec::new();
+    let mut release = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -52,6 +69,7 @@ pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
             "-v" | "--verbose" => f.verbose = f.verbose.saturating_add(1),
             "-vv" => f.verbose = f.verbose.saturating_add(2),
             "-q" | "--quiet" => f.quiet = true,
+            "--release" => release = true,
             "--no-color" => f.no_color = true,
             "--dry-run" => f.dry_run = true,
             "--profile" => {
@@ -73,6 +91,12 @@ pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
             other => rest.push(other.to_string()),
         }
         i += 1;
+    }
+    if release {
+        if f.profile.is_some_and(|p| p != Profile::Release) {
+            crate::usage_error("--release conflicts with --profile; pass only one");
+        }
+        f.profile = Some(Profile::Release);
     }
     (f, rest)
 }
@@ -117,6 +141,17 @@ mod tests {
     fn profile_parses_known_values() {
         let (f, _) = extract(&s(&["--profile", "release", "build"]));
         assert_eq!(f.profile, Some(Profile::Release));
+    }
+
+    #[test]
+    fn mode_is_debug_unless_asked_for_release() {
+        let (f, _) = extract(&s(&["build"]));
+        assert_eq!(f.mode(), Profile::Debug);
+        let (f, _) = extract(&s(&["build", "--release"]));
+        assert_eq!(f.mode(), Profile::Release);
+        let (f, _) = extract(&s(&["--release", "--profile", "release", "build"]));
+        assert_eq!(f.mode(), Profile::Release);
+        assert_eq!(Profile::RelWithDebInfo.dir_name(), "relwithdebinfo");
     }
 
     #[test]

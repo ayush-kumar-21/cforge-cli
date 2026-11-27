@@ -108,6 +108,11 @@ impl Config {
         &self.paths.build
     }
 
+    /// Where `mode`'s CMake cache and build output live.
+    pub fn mode_dir(&self, mode: crate::flags::Profile) -> std::path::PathBuf {
+        Path::new(self.build_dir()).join(mode.dir_name())
+    }
+
     /// Get the source directory for a language.
     pub fn src_dir(&self, lang: &str) -> &str {
         match lang {
@@ -129,6 +134,7 @@ impl Default for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flags::Profile;
 
     #[test]
     fn default_config_has_standard_paths() {
@@ -145,6 +151,13 @@ mod tests {
         assert_eq!(cfg.build_dir(), "build");
         cfg.paths.build = "out".to_string();
         assert_eq!(cfg.build_dir(), "out");
+    }
+
+    #[test]
+    fn each_mode_gets_its_own_folder() {
+        let cfg = Config::default();
+        assert_eq!(cfg.mode_dir(Profile::Release), Path::new("build").join("release"));
+        assert_eq!(cfg.mode_dir(Profile::Debug), Path::new("build").join("debug"));
     }
 
     #[test]

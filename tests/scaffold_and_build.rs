@@ -189,9 +189,35 @@ fn custom_source_and_build_dirs_still_build() {
 
     assert_ok(&run(&cforge, &project_dir, &["build"]), "'cforge build' with a custom layout");
     assert!(
-        project_dir.join("out").join("proj").exists(),
+        project_dir.join("out").join("debug").join("proj").exists(),
         "'cforge build' reported success but produced no executable in the configured build dir"
     );
+}
+
+/// Release output has its own folder, `compdb` works from a nested build
+/// folder, and flags after `--` belong to the program, not to cforge.
+#[cfg(not(windows))]
+#[test]
+#[ignore = "builds a real project via cmake + a compiler"]
+fn release_mode_has_its_own_folder() {
+    let cforge = cforge_bin();
+    let base = scratch_dir("release_mode");
+    assert_ok(&run(&cforge, &base, &["new-c-app", "proj", "--template", "console-app"]), "scaffold");
+
+    let project_dir = base.join("proj");
+    assert_ok(&run(&cforge, &project_dir, &["build", "--release"]), "'build --release'");
+    assert!(project_dir.join("build/release/proj").exists());
+    assert!(!project_dir.join("build/debug").exists());
+
+    let out = run(&cforge, &project_dir, &["run", "proj", "--", "greet", "--release"]);
+    assert_ok(&out, "'run proj -- greet --release'");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--release"), "the program did not receive --release");
+    assert!(project_dir.join("build/debug/proj").exists(), "'run' without cforge's own --release must stay in debug");
+
+    assert_ok(&run(&cforge, &project_dir, &["compdb"]), "'compdb'");
+    assert!(project_dir.join("compile_commands.json").is_file());
+
+    std::fs::remove_dir_all(&base).ok();
 }
 
 /// `cforge new --ffi rust` spans two build systems: cforge/CMake produces

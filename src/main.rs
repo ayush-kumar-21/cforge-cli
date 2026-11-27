@@ -91,6 +91,7 @@ pub fn usage() -> ! {
     row("-V, --version", "", "Print version and exit (--verbose adds cmake/compiler/platform info)");
     row("-v, --verbose", "", "Verbose output (-vv also echoes every command)");
     row("-q, --quiet", "", "Suppress cforge's own status/progress messages (the underlying build tool's own output, e.g. compiler errors during 'build', is unaffected)");
+    row("--release", "", "Optimized build (default is debug); each mode has its own folder under build/");
     row("--profile <name>", "", "debug | release | relwithdebinfo");
     row("--jobs <n>", "", "Parallel build/test jobs");
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
@@ -224,11 +225,11 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              Builds a single target, then runs it. Arguments after -- are forwarded\n\
              to the program; the program's exit code becomes cforge's exit code.",
         ),
-        ("test", _) => Some("Usage: cforge test [filter]\n\nRuns 'ctest' against build/. filter maps to 'ctest -R <filter>'."),
+        ("test", _) => Some("Usage: cforge test [filter]\n\nRuns 'ctest' against build/<mode>/. filter maps to 'ctest -R <filter>'."),
         ("clean", _) => Some(
             "Usage: cforge clean [--all]\n\n\
              Default: removes build outputs but keeps the CMake cache (fast reconfigure).\n\
-             --all: removes the build/ directory entirely.",
+             --all: removes the whole build/ directory, every mode included.",
         ),
         ("install", _) => Some(
             "Usage: cforge install [--prefix <path>]\n\n\
