@@ -535,15 +535,26 @@ fn resolve_or_die(name: &str) -> TargetFile {
 
 const FINGERPRINT_FILE: &str = ".cforge-fingerprint";
 
-/// Every file path under `dir`, skipping hidden directories and the build
-/// tree (reachable when a source directory is configured as ".").
-fn collect_paths(dir: &Path, build_root: &Path, out: &mut Vec<std::path::PathBuf>) {
+/// Every file under `dir`, descending into the folders `enter` accepts.
+/// `visited` holds resolved folder paths so symlink loops end: symlinked
+/// source folders are still followed, but each real folder only once.
+pub fn walk_files(
+    dir: &Path,
+    enter: &dyn Fn(&Path) -> bool,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+    out: &mut Vec<std::path::PathBuf>,
+) {
+    if !fs::canonicalize(dir).is_ok_and(|real| visited.insert(real)) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    // Sorted so that which of two links to one folder wins never varies.
+    paths.sort();
+    for path in paths {
         if path.is_dir() {
-            if !entry.file_name().to_string_lossy().starts_with('.') && path != build_root {
-                collect_paths(&path, build_root, out);
+            if enter(&path) {
+                walk_files(&path, enter, visited, out);
             }
         } else {
             out.push(path);
@@ -573,8 +584,13 @@ fn configure_fingerprint(root: &Path, args: &[String], pkg_config_path: &str) ->
         .map(|lang| cfg.src_dir(lang))
         .into_iter()
         .chain([cfg.paths.headers.as_str(), cfg.paths.tests.as_str()]);
+    // Skips hidden folders and the build tree, which is reachable when a
+    // source directory is configured as ".".
+    let build_root = root.join(cfg.build_dir());
+    let enter = |p: &Path| p != build_root && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    let mut visited = Default::default();
     for dir in dirs.collect::<std::collections::BTreeSet<_>>() {
-        collect_paths(&root.join(dir), &root.join(cfg.build_dir()), &mut paths);
+        walk_files(&root.join(dir), &enter, &mut visited, &mut paths);
     }
     paths.sort();
     paths.dedup();
@@ -1093,6 +1109,29 @@ mod fingerprint_tests {
         let named = vec!["b".to_string(), "a".to_string(), "b".to_string()];
         assert_eq!(build_goals(true, named.clone()), ["all"]);
         assert_eq!(build_goals(false, named), ["a", "b"]);
+    }
+
+    /// Two links back to the parent would otherwise be walked about 2^32
+    /// times before the OS gave up on the path.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loops_are_walked_once() {
+        let base = std::env::temp_dir().join(format!("cforge_test_symloop_{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/main.c"), "").unwrap();
+        std::os::unix::fs::symlink(".", base.join("src/a")).unwrap();
+        std::os::unix::fs::symlink(".", base.join("src/b")).unwrap();
+
+        let (done, wait) = std::sync::mpsc::channel();
+        let root = base.clone();
+        std::thread::spawn(move || {
+            let mut files = Vec::new();
+            walk_files(&root.join("src"), &|_| true, &mut Default::default(), &mut files);
+            done.send(files.len()).ok();
+        });
+        assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(5)), Ok(1));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

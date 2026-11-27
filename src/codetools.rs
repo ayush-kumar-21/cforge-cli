@@ -21,32 +21,25 @@ fn default_roots() -> Vec<PathBuf> {
 }
 
 /// Recursive: app-style targets keep their sources in a subdirectory of
-/// the language dir (`CPP/mygame/*.cpp`, see cmake.rs's `add_lang_apps`),
-/// and a single-level `read_dir` skipped every one of them — `cforge
-/// format` quietly formatted only the standalone single-file targets.
-fn collect_into(root: &Path, files: &mut Vec<PathBuf>) {
-    if root.is_file() {
-        files.push(root.to_path_buf());
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_into(&path, files);
-        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| SOURCE_EXTS.contains(&e)) {
-            files.push(path);
-        }
-    }
-}
-
+/// the language dir (`src/mygame/*.cpp`, see cmake.rs's `add_lang_apps`).
 fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> =
         if paths.is_empty() { default_roots() } else { paths.iter().map(PathBuf::from).collect() };
 
     let mut files = Vec::new();
+    let mut visited = Default::default();
     for root in &roots {
-        collect_into(root, &mut files);
+        if root.is_file() {
+            files.push(root.clone());
+            continue;
+        }
+        let mut found = Vec::new();
+        crate::build::walk_files(root, &|_| true, &mut visited, &mut found);
+        files.extend(
+            found
+                .into_iter()
+                .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| SOURCE_EXTS.contains(&e))),
+        );
     }
     files.sort();
     files.dedup();
