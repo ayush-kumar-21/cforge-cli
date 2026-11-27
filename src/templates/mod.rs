@@ -29,7 +29,7 @@ pub mod rust;
 use crate::config::Config;
 use crate::platform;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const TEMPLATES: &[&str] = &["console-app", "library", "header-only-library", "tested-app", "network-service"];
 pub const LIB_TYPES: &[&str] = &["static", "shared"];
@@ -70,6 +70,20 @@ fn scaffold_files(dir: &Path, files: &[(&str, &str)]) {
     for (name, content) in files {
         platform::write_new(&dir.join(name), content);
     }
+}
+
+/// include/<name>/: a project's public headers get their own folder, so
+/// they're included as "<name>/<file>.h" and can't collide with others.
+fn public_header_dir(cfg: &Config, project_name: &str) -> PathBuf {
+    Path::new(&cfg.paths.headers).join(project_name)
+}
+
+/// Where `<name>_test` goes: tests/, or beside the sources for a project
+/// whose CMakeLists.txt predates it.
+fn test_dir(cfg: &Config, lang: &str, project_name: &str) -> PathBuf {
+    let supported = std::fs::read_to_string("CMakeLists.txt").map_or(true, |s| crate::cmake::supports_tests_dir(&s));
+    let root = if supported { &cfg.paths.tests } else { cfg.src_dir(lang) };
+    Path::new(root).join(format!("{project_name}_test"))
 }
 
 fn make_dir(dir: &Path) {

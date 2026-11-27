@@ -16,7 +16,7 @@ fn default_roots() -> Vec<PathBuf> {
     ["c", "cpp", "obj_c", "obj_cpp"]
         .iter()
         .map(|l| PathBuf::from(cfg.src_dir(l)))
-        .chain(std::iter::once(PathBuf::from(&cfg.paths.headers)))
+        .chain([PathBuf::from(&cfg.paths.headers), PathBuf::from(&cfg.paths.tests)])
         .collect()
 }
 

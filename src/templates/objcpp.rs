@@ -7,7 +7,7 @@
 //! `cli`/`server`, which have a `main`, add the Objective-C flavor
 //! (@autoreleasepool, NSLog) real Obj-C++ entrypoints have. See
 //! `templates/mod.rs`.
-use super::{cpp, scaffold_files};
+use super::{cpp, public_header_dir, scaffold_files, test_dir};
 use crate::config::Config;
 use std::path::Path;
 
@@ -103,7 +103,7 @@ fn scaffold_cli(cfg: &Config, project_name: &str) {
 /// dir, source under Obj_CPP/<name>/, `.cforge_lib` marker for
 /// cmake.rs's `add_lang_apps`.
 fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let header = format!(
         "#pragma once\n\n\
          // Public API for the {project_name} library.\n\
@@ -114,7 +114,7 @@ fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
 
     let dir = Path::new(cfg.src_dir("obj_cpp")).join(project_name);
     let source = format!(
-        "#include \"{project_name}.h\"\n\n\
+        "#include \"{project_name}/{project_name}.h\"\n\n\
          int {project_name}_add(int a, int b) {{ return a + b; }}\n\
          int {project_name}_mul(int a, int b) {{ return a * b; }}\n"
     );
@@ -130,11 +130,11 @@ fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
 /// Header-only, same `inline` C++ functions as the plain C++ template
 /// (see module docs) — the example consumer gets the Obj-C++ flavor.
 fn scaffold_header_lib(cfg: &Config, project_name: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let header = format!(
         "#pragma once\n\n\
          // {project_name} — header-only library. Everything lives here;\n\
-         // there's nothing to link, just #include \"{project_name}.h\".\n\
+         // there's nothing to link, just #include \"{project_name}/{project_name}.h\".\n\
          inline int {project_name}_add(int a, int b) {{ return a + b; }}\n\
          inline int {project_name}_mul(int a, int b) {{ return a * b; }}\n"
     );
@@ -142,7 +142,7 @@ fn scaffold_header_lib(cfg: &Config, project_name: &str) {
 
     let example_dir = Path::new(cfg.src_dir("obj_cpp")).join(format!("{project_name}_example"));
     let example = format!(
-        "#include \"{project_name}.h\"\n\
+        "#include \"{project_name}/{project_name}.h\"\n\
          #import <Foundation/Foundation.h>\n\n\
          int main() {{\n\
          \x20\x20\x20\x20@autoreleasepool {{\n\
@@ -165,7 +165,7 @@ fn scaffold_header_lib(cfg: &Config, project_name: &str) {
 /// template (see module docs); `*_test` is still auto-registered with
 /// CTest by cmake.rs's `add_lang_apps`.
 fn scaffold_test(cfg: &Config, project_name: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let calc_header = format!(
         "#pragma once\n\n\
          // Small header-only calculator, exercised by both {project_name}\n\
@@ -177,7 +177,7 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
 
     let app_dir = Path::new(cfg.src_dir("obj_cpp")).join(project_name);
     let main_mm = format!(
-        "#include \"{project_name}_calc.h\"\n\
+        "#include \"{project_name}/{project_name}_calc.h\"\n\
          #import <Foundation/Foundation.h>\n\n\
          int main() {{\n\
          \x20\x20\x20\x20@autoreleasepool {{\n\
@@ -188,9 +188,11 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
     );
     scaffold_files(&app_dir, &[("main.mm", &main_mm)]);
 
-    let test_dir = Path::new(cfg.src_dir("obj_cpp")).join(format!("{project_name}_test"));
+    let test_dir = test_dir(cfg, "obj_cpp", project_name);
     let test_main = format!(
-        "#include \"{project_name}_calc.h\"\n\
+        "#include \"{project_name}/{project_name}_calc.h\"\n\
+         // Release builds define NDEBUG, which would turn every assert off.\n\
+         #undef NDEBUG\n\
          #include <cassert>\n\
          #include <iostream>\n\n\
          int main() {{\n\

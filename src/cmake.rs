@@ -178,7 +178,20 @@ set(CMAKE_OBJC_STANDARD 23)
 set(CMAKE_OBJC_STANDARD_REQUIRED False)
 ";
 
+/// Whether a project's CMakeLists.txt builds the tests/ folder. Ones written
+/// before it existed don't, and cforge never rewrites them.
+pub fn supports_tests_dir(cmakelists: &str) -> bool {
+    cmakelists.contains("CFORGE_TESTS")
+}
+
 const BODY: &str = r#"
+# Warnings are on, but don't stop the build.
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
 include(CTest)
 enable_testing()
 
@@ -194,6 +207,9 @@ else()
     set(CFORGE_OBJ_C_SRC "src")
     set(CFORGE_OBJ_CPP_SRC "src")
     set(CFORGE_HEADERS "include")
+endif()
+if(NOT CFORGE_TESTS)
+    set(CFORGE_TESTS "tests")
 endif()
 
 # Makes `#include "name.h"` resolve for headers under the configured
@@ -375,6 +391,32 @@ if("obj_cpp" IN_LIST ENABLED_LANGS)
     add_lang_apps("${CFORGE_OBJ_CPP_SRC}" mm TRUE)
 endif()
 
+# Each folder under tests/ is one test program, registered with CTest. Test
+# programs are not installed.
+file(GLOB test_entries RELATIVE "${CMAKE_SOURCE_DIR}/${CFORGE_TESTS}" "${CMAKE_SOURCE_DIR}/${CFORGE_TESTS}/*")
+foreach(test_name ${test_entries})
+    set(test_dir "${CMAKE_SOURCE_DIR}/${CFORGE_TESTS}/${test_name}")
+    set(test_sources "")
+    set(test_needs_foundation FALSE)
+    foreach(lang_ext "c:c" "cpp:cpp" "obj_c:m" "obj_cpp:mm")
+        string(REPLACE ":" ";" lang_ext "${lang_ext}")
+        list(GET lang_ext 0 lang)
+        list(GET lang_ext 1 ext)
+        if(lang IN_LIST ENABLED_LANGS)
+            file(GLOB found "${test_dir}/*.${ext}")
+            list(APPEND test_sources ${found})
+            if(found AND lang MATCHES "^obj")
+                set(test_needs_foundation TRUE)
+            endif()
+        endif()
+    endforeach()
+    if(test_sources)
+        add_executable(${test_name} ${test_sources})
+        link_extra_libs(${test_name} ${test_needs_foundation})
+        add_test(NAME ${test_name} COMMAND ${test_name})
+    endif()
+endforeach()
+
 # *_ffi.cpp files (from `cforge new --ffi rust`) build as a SHARED library
 # instead of an executable — that's what bindings/build.rs links the Rust
 # crate against via `cargo:rustc-link-lib`. The "_ffi" suffix is stripped
@@ -426,12 +468,14 @@ pub fn generate_cforge_config() {
          set(CFORGE_CPP_SRC \"{}\")\n\
          set(CFORGE_OBJ_C_SRC \"{}\")\n\
          set(CFORGE_OBJ_CPP_SRC \"{}\")\n\
-         set(CFORGE_HEADERS \"{}\")\n",
+         set(CFORGE_HEADERS \"{}\")\n\
+         set(CFORGE_TESTS \"{}\")\n",
         cfg.src_dir("c"),
         cfg.src_dir("cpp"),
         cfg.src_dir("obj_c"),
         cfg.src_dir("obj_cpp"),
         cfg.paths.headers,
+        cfg.paths.tests,
     );
     let path = Path::new(".cforge_config.cmake");
     // CMakeLists.txt includes this file, so rewriting it unchanged would
@@ -504,6 +548,15 @@ mod tests {
         let out = replace_cmake_var(content, "CMAKE_OBJC_STANDARD", "17");
         assert_eq!(parse_cmake_var(&out, "CMAKE_OBJC_STANDARD"), Some("17".to_string()));
         assert_eq!(parse_cmake_var(&out, "CMAKE_CXX_STANDARD"), Some("20".to_string()));
+    }
+
+    #[test]
+    fn new_projects_get_a_tests_folder_and_warnings() {
+        let out = generate_cmakelists("demo");
+        assert!(supports_tests_dir(&out));
+        assert!(out.contains("-Wall -Wextra -Wpedantic"));
+        assert!(out.contains("/W4"));
+        assert!(!supports_tests_dir("project(old)\nadd_executable(old main.c)\n"));
     }
 
     /// Locks in the CMake-generation support the `--template library`/`test`/

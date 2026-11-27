@@ -46,17 +46,45 @@ fn assert_ok(out: &Output, what: &str) {
     );
 }
 
-/// Scaffolds `template` via `new-<lang>-app` and runs `cforge build` on
-/// the result — the C/C++/Obj-C/Obj-C++ path (a real CMake build).
-fn scaffold_and_build(new_cmd: &str, template: &str) {
+/// Runs `cforge build` with compiler warnings promoted to errors, so a
+/// template that starts warning fails here. CMake reads these variables
+/// when it first sets a build folder up.
+fn build_without_warnings(cforge: &Path, project_dir: &Path, what: &str) {
+    let mut cmd = Command::new(cforge);
+    cmd.arg("build").current_dir(project_dir).stdin(Stdio::null());
+    for var in ["CFLAGS", "CXXFLAGS", "OBJCFLAGS", "OBJCXXFLAGS"] {
+        cmd.env(var, "-Werror");
+    }
+    assert_ok(&cmd.output().expect("failed to launch cforge"), what);
+}
+
+/// Scaffolds `template` into a new project and builds it — the
+/// C/C++/Obj-C/Obj-C++ path (a real CMake build).
+fn scaffold_and_build(lang: &str, template: &str) {
     let cforge = cforge_bin();
-    let base = scratch_dir(&format!("{new_cmd}_{template}"));
-    let out = run(&cforge, &base, &[new_cmd, "proj", "--template", template]);
-    assert_ok(&out, &format!("'{new_cmd} proj --template {template}'"));
+    let base = scratch_dir(&format!("{lang}_{template}"));
+    let out = run(&cforge, &base, &["new", "proj", "--lang", lang, "--template", template]);
+    assert_ok(&out, &format!("'new proj --lang {lang} --template {template}'"));
 
     let project_dir = base.join("proj");
-    let out = run(&cforge, &project_dir, &["build"]);
-    assert_ok(&out, &format!("'cforge build' for {new_cmd}/{template}"));
+    build_without_warnings(&cforge, &project_dir, &format!("'cforge build' for {lang}/{template}"));
+
+    if template == "tested-app" {
+        assert!(project_dir.join("tests").join("proj_test").is_dir(), "tests should live under tests/");
+        let out = run(&cforge, &project_dir, &["test"]);
+        assert_ok(&out, "'cforge test'");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("out of 1"), "CTest did not run exactly one test:\n{stdout}");
+
+        // A release build must not silently switch the assertions off: break
+        // one and the test has to fail.
+        let test_dir = project_dir.join("tests").join("proj_test");
+        let file = std::fs::read_dir(&test_dir).unwrap().flatten().next().unwrap().path();
+        let broken = std::fs::read_to_string(&file).unwrap().replace("== 5);", "== 999);");
+        std::fs::write(&file, broken).unwrap();
+        assert_ok(&run(&cforge, &project_dir, &["build", "--release"]), "release build");
+        assert!(!run(&cforge, &project_dir, &["test", "--release"]).status.success(), "a broken assert passed");
+    }
 
     std::fs::remove_dir_all(&base).ok();
 }
@@ -87,42 +115,42 @@ macro_rules! c_family_tests {
     // with nothing referencing it, which is an unused import -- and CI
     // builds with -D warnings, so the Windows job failed on a lint in a
     // test that was deliberately compiled out there.
-    ($lang_mod:ident, $new_cmd:literal $(, #[$meta:meta])?) => {
+    ($lang_mod:ident, $lang:literal $(, #[$meta:meta])?) => {
         $(#[$meta])?
         mod $lang_mod {
             use super::scaffold_and_build;
 
             #[test]
             #[ignore = "builds a real project via cmake + a compiler"]
-            fn cli() { scaffold_and_build($new_cmd, "cli"); }
+            fn cli() { scaffold_and_build($lang, "console-app"); }
 
             #[test]
             #[ignore = "builds a real project via cmake + a compiler"]
-            fn lib() { scaffold_and_build($new_cmd, "lib"); }
+            fn lib() { scaffold_and_build($lang, "library"); }
 
             #[test]
             #[ignore = "builds a real project via cmake + a compiler"]
-            fn header_lib() { scaffold_and_build($new_cmd, "header-lib"); }
+            fn header_lib() { scaffold_and_build($lang, "header-only-library"); }
 
             #[test]
             #[ignore = "builds a real project via cmake + a compiler"]
-            fn test_template() { scaffold_and_build($new_cmd, "test"); }
+            fn test_template() { scaffold_and_build($lang, "tested-app"); }
 
             #[test]
             #[ignore = "builds a real project via cmake + a compiler"]
-            fn server() { scaffold_and_build($new_cmd, "server"); }
+            fn server() { scaffold_and_build($lang, "network-service"); }
         }
     };
 }
 
-c_family_tests!(c, "new-c-app");
-c_family_tests!(cpp, "new-cpp-app");
+c_family_tests!(c, "c");
+c_family_tests!(cpp, "cpp");
 // Objective-C and Objective-C++ are macOS-only (project.rs's
 // lang_capability), so these run only there. `new-objc-app` /
 // `new-objcpp-app` exit(3) on every other platform by design, which the
 // unit tests cover.
-c_family_tests!(objc, "new-objc-app", #[cfg(target_os = "macos")]);
-c_family_tests!(objcpp, "new-objcpp-app", #[cfg(target_os = "macos")]);
+c_family_tests!(objc, "obj_c", #[cfg(target_os = "macos")]);
+c_family_tests!(objcpp, "obj_cpp", #[cfg(target_os = "macos")]);
 
 mod rust {
     use super::scaffold_and_cargo_build;
@@ -130,31 +158,31 @@ mod rust {
     #[test]
     #[ignore = "builds a real project via cargo"]
     fn cli() {
-        scaffold_and_cargo_build("cli");
+        scaffold_and_cargo_build("console-app");
     }
 
     #[test]
     #[ignore = "builds a real project via cargo"]
     fn lib() {
-        scaffold_and_cargo_build("lib");
+        scaffold_and_cargo_build("library");
     }
 
     #[test]
     #[ignore = "builds a real project via cargo"]
     fn header_lib() {
-        scaffold_and_cargo_build("header-lib");
+        scaffold_and_cargo_build("header-only-library");
     }
 
     #[test]
     #[ignore = "builds a real project via cargo"]
     fn test_template() {
-        scaffold_and_cargo_build("test");
+        scaffold_and_cargo_build("tested-app");
     }
 
     #[test]
     #[ignore = "builds a real project via cargo"]
     fn server() {
-        scaffold_and_cargo_build("server");
+        scaffold_and_cargo_build("network-service");
     }
 }
 
@@ -343,6 +371,31 @@ fn generate_template_infers_the_single_enabled_language() {
         "'cforge generate mylib --template lib' with no --lang",
     );
     assert_ok(&run(&cforge, &project_dir, &["build"]), "'cforge build' after generate --template lib");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A project whose CMakeLists.txt predates the tests/ folder (and whose
+/// owner may use old command names) must keep working: its generated tests
+/// stay under src/, where that CMakeLists.txt builds them.
+#[test]
+#[ignore = "builds a real project via cmake + a compiler"]
+fn old_layout_and_old_names_still_build_and_test() {
+    let cforge = cforge_bin();
+    let base = scratch_dir("old_layout");
+    assert_ok(&run(&cforge, &base, &["new-c-app", "proj", "--template", "cli"]), "scaffold with old names");
+
+    let project_dir = base.join("proj");
+    let cmakelists = project_dir.join("CMakeLists.txt");
+    // Dropping the marker is what makes cforge treat this as an older file.
+    let old = std::fs::read_to_string(&cmakelists).unwrap().replace("CFORGE_TESTS", "UNUSED_DIR");
+    std::fs::write(&cmakelists, old).unwrap();
+
+    assert_ok(&run(&cforge, &project_dir, &["generate", "foo", "--template", "test"]), "generate tests");
+    assert!(project_dir.join("src").join("foo_test").is_dir());
+    assert!(!project_dir.join("tests").join("foo_test").exists());
+    assert_ok(&run(&cforge, &project_dir, &["build"]), "build");
+    assert_ok(&run(&cforge, &project_dir, &["test"]), "test");
 
     std::fs::remove_dir_all(&base).ok();
 }

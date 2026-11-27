@@ -114,11 +114,51 @@ fn resolve_with(base: &Path, dirs: &LangDirs, name: &str) -> ResolvedTarget {
         }
     }
 
+    // Folders under tests/ are test programs, if this CMakeLists.txt builds
+    // them.
+    let test_dir = base.join(&Config::load_from(base).paths.tests).join(name);
+    if builds_tests_dir(base) && test_dir.is_dir() {
+        if let Some((_, _, suffix)) = dirs.iter().find(|(_, ext, _)| dir_contains_ext(&test_dir, ext)) {
+            found.push(TargetFile { path: test_dir, suffix, is_app: true });
+        }
+    }
+
     match found.len() {
         0 => ResolvedTarget::NotFound,
         1 => ResolvedTarget::Found(found.into_iter().next().unwrap()),
         _ => ResolvedTarget::Ambiguous(found.into_iter().map(|t| t.path).collect()),
     }
+}
+
+fn builds_tests_dir(base: &Path) -> bool {
+    fs::read_to_string(base.join("CMakeLists.txt")).is_ok_and(|s| crate::cmake::supports_tests_dir(&s))
+}
+
+/// Names of the folders directly under tests/ that hold sources, or nothing
+/// when this project's CMakeLists.txt doesn't build them.
+fn test_folder_names(base: &Path, dirs: &LangDirs) -> Vec<String> {
+    if !builds_tests_dir(base) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(base.join(&Config::load_from(base).paths.tests)) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| dirs.iter().any(|(_, ext, _)| dir_contains_ext(&e.path(), ext)))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// An app folder in src/ and a test folder with one name would be two CMake
+/// targets with one name. Returns the first such pair.
+fn clashing_test_folders(base: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let dirs = lang_dirs_in(base);
+    let tests = base.join(Config::load_from(base).paths.tests);
+    test_folder_names(base, &dirs).into_iter().find_map(|name| {
+        dirs.iter()
+            .map(|(dir, ext, _)| (base.join(dir).join(&name), ext))
+            .find(|(app, ext)| dir_contains_ext(app, ext))
+            .map(|(app, _)| (app, tests.join(&name)))
+    })
 }
 
 pub fn resolve_target(name: &str) -> ResolvedTarget {
@@ -192,6 +232,38 @@ mod resolve_tests {
             }
             other => panic!("expected Found (app), got {other:?}"),
         }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn finds_test_folders_only_when_cmakelists_builds_them() {
+        let base = scratch_dir("testsdir");
+        fs::create_dir_all(base.join("tests/demo_test")).unwrap();
+        fs::write(base.join("tests/demo_test/test_main.cpp"), "").unwrap();
+
+        // An older project's tests/ folder is its own business.
+        assert!(matches!(resolve_target_in(&base, "demo_test"), ResolvedTarget::NotFound));
+
+        fs::write(base.join("CMakeLists.txt"), "set(CFORGE_TESTS tests)").unwrap();
+        match resolve_target_in(&base, "demo_test") {
+            ResolvedTarget::Found(t) => {
+                assert!(t.is_app);
+                assert_eq!(t.path, base.join("tests").join("demo_test"));
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert!(clashing_test_folders(&base).is_none());
+
+        fs::create_dir_all(base.join("src/demo_test")).unwrap();
+        fs::write(base.join("src/demo_test/test_main.cpp"), "").unwrap();
+        match resolve_target_in(&base, "demo_test") {
+            ResolvedTarget::Ambiguous(paths) => assert_eq!(paths.len(), 2),
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+        assert_eq!(
+            clashing_test_folders(&base),
+            Some((base.join("src").join("demo_test"), base.join("tests").join("demo_test")))
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -398,6 +470,7 @@ fn discover_all_targets() -> Vec<TargetFile> {
             }
         }
     }
+    names.extend(test_folder_names(base, &dirs));
     names
         .into_iter()
         .filter_map(|name| match resolve_with(base, &dirs, &name) {
@@ -496,8 +569,10 @@ fn configure_fingerprint(root: &Path, args: &[String], pkg_config_path: &str) ->
     }
 
     let mut paths = Vec::new();
-    let dirs =
-        ["c", "cpp", "obj_c", "obj_cpp"].map(|lang| cfg.src_dir(lang)).into_iter().chain([cfg.paths.headers.as_str()]);
+    let dirs = ["c", "cpp", "obj_c", "obj_cpp"]
+        .map(|lang| cfg.src_dir(lang))
+        .into_iter()
+        .chain([cfg.paths.headers.as_str(), cfg.paths.tests.as_str()]);
     for dir in dirs.collect::<std::collections::BTreeSet<_>>() {
         collect_paths(&root.join(dir), &root.join(cfg.build_dir()), &mut paths);
     }
@@ -655,6 +730,15 @@ fn build_named_targets(build_dir: &Path, targets: &[String]) {
 /// order they were built, so callers like `run()` can reuse the
 /// resolution instead of re-scanning the filesystem.
 pub fn build(targets: &[String]) -> Vec<TargetFile> {
+    // Checked first: CMake's own error for this doesn't name the folders.
+    if let Some((app, test)) = clashing_test_folders(Path::new(".")) {
+        eprintln!(
+            "Error: {} and {} would both build a target with the same name. Rename or move one.",
+            app.display(),
+            test.display()
+        );
+        std::process::exit(1);
+    }
     let build_dir = &mode_dir();
     configure(build_dir);
 
@@ -743,7 +827,7 @@ pub fn clean(all: bool) {
     }
     if all {
         let cfg = Config::load();
-        let mut keep = vec![cfg.paths.headers.as_str()];
+        let mut keep = vec![cfg.paths.headers.as_str(), cfg.paths.tests.as_str()];
         keep.extend(["c", "cpp", "obj_c", "obj_cpp"].map(|lang| cfg.src_dir(lang)));
         if !safe_to_remove(Path::new("."), cfg.build_dir(), &keep) {
             eprintln!(
@@ -1032,6 +1116,7 @@ mod fingerprint_tests {
         let mut last = first;
         for path in [
             "src/new.c",
+            "tests/app_test/test_main.c",
             "src/app/more.c",
             "src/app/.cforge_lib",
             "include/app/app.h",

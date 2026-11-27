@@ -312,8 +312,8 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: all source dirs)."),
         ("compdb", _) => Some("Usage: cforge compdb\n\nWrites compile_commands.json at the project root."),
         ("config", Some("show")) => Some("Usage: cforge config show\n\nShows current .cforge.toml settings (source directories, build dir)."),
-        ("config", Some("set")) => Some("Usage: cforge config set <key> <path>\n\nSets a source directory path. Keys: c_src, cpp_src, obj_c_src, obj_cpp_src, headers, build."),
-        ("config", Some("reset")) => Some("Usage: cforge config reset\n\nResets all paths in .cforge.toml to defaults (src/ for every language, include/ for headers, build/)."),
+        ("config", Some("set")) => Some("Usage: cforge config set <key> <path>\n\nSets a source directory path. Keys: c_src, cpp_src, obj_c_src, obj_cpp_src, headers, tests, build."),
+        ("config", Some("reset")) => Some("Usage: cforge config reset\n\nResets all paths in .cforge.toml to defaults (src/ for every language, include/ for headers, tests/, build/)."),
         ("config", _) => Some("Usage: cforge config show|set|reset ...\n\nRun 'cforge config <subcommand> -h' for details on a specific one."),
         _ => None,
     };
@@ -718,6 +718,7 @@ fn config_show() {
     println!("  obj_c:     {}", cfg.src_dir("obj_c"));
     println!("  obj_cpp:   {}", cfg.src_dir("obj_cpp"));
     println!("  headers:   {}", cfg.paths.headers);
+    println!("  tests:     {}", cfg.paths.tests);
     println!("  build:     {}", cfg.paths.build);
 }
 
@@ -729,9 +730,10 @@ fn config_set(key: &str, path: &str) {
         "obj_c_src" => cfg.paths.obj_c_src = path.to_string(),
         "obj_cpp_src" => cfg.paths.obj_cpp_src = path.to_string(),
         "headers" => cfg.paths.headers = path.to_string(),
+        "tests" => cfg.paths.tests = path.to_string(),
         "build" => cfg.paths.build = path.to_string(),
         other => usage_error(&format!(
-            "unknown config key '{other}' (expected c_src|cpp_src|obj_c_src|obj_cpp_src|headers|build)"
+            "unknown config key '{other}' (expected c_src|cpp_src|obj_c_src|obj_cpp_src|headers|tests|build)"
         )),
     }
     cfg.save();

@@ -27,6 +27,8 @@ pub struct Paths {
     pub obj_cpp_src: String,
     #[serde(default = "default_headers")]
     pub headers: String,
+    #[serde(default = "default_tests")]
+    pub tests: String,
     #[serde(default = "default_build")]
     pub build: String,
 }
@@ -46,6 +48,9 @@ fn default_obj_cpp_src() -> String {
 fn default_headers() -> String {
     "include".to_string()
 }
+fn default_tests() -> String {
+    "tests".to_string()
+}
 fn default_build() -> String {
     "build".to_string()
 }
@@ -57,6 +62,7 @@ fn default_paths() -> Paths {
         obj_c_src: default_obj_c_src(),
         obj_cpp_src: default_obj_cpp_src(),
         headers: default_headers(),
+        tests: default_tests(),
         build: default_build(),
     }
 }
@@ -139,6 +145,7 @@ mod tests {
     #[test]
     fn default_config_has_standard_paths() {
         let cfg = Config::default();
+        assert_eq!(cfg.paths.tests, "tests");
         assert_eq!(cfg.src_dir("c"), "src");
         assert_eq!(cfg.src_dir("cpp"), "src");
         assert_eq!(cfg.src_dir("obj_c"), "src");

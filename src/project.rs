@@ -228,7 +228,8 @@ pub fn init() {
     let enabled: Vec<&str> =
         if enabled.is_empty() { all_langs().to_vec() } else { enabled.iter().map(|s| s.as_str()).collect() };
     let src_dirs = enabled.iter().map(|lang| cfg.src_dir(lang));
-    let dirs = src_dirs.chain(std::iter::once(cfg.paths.build.as_str()));
+    // The CMakeLists.txt just written builds tests/, so create it too.
+    let dirs = src_dirs.chain([cfg.paths.tests.as_str(), cfg.paths.build.as_str()]);
     for dir in dirs {
         platform::create_dir_all(Path::new(dir)).unwrap_or_else(|e| {
             eprintln!("Error: could not create {dir}: {e}");
