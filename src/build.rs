@@ -820,8 +820,21 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
     }
 }
 
+/// A folder cforge or CMake made: empty, a flat CMake build, or nothing but
+/// mode folders.
+fn looks_like_build_dir(dir: &Path) -> bool {
+    dir.join("CMakeCache.txt").is_file()
+        || fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().all(|e| {
+                use crate::flags::Profile::{Debug, RelWithDebInfo, Release};
+                [Debug, Release, RelWithDebInfo].iter().any(|m| e.file_name() == m.dir_name())
+            })
+        })
+}
+
 /// Whether `clean --all` may delete `build`: it must resolve to a folder
-/// strictly inside `project` that doesn't hold any of the `keep` folders.
+/// strictly inside `project` that doesn't hold any of the `keep` folders and
+/// looks like a build folder.
 fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
     let (Ok(project), Ok(target)) = (fs::canonicalize(project), fs::canonicalize(project.join(build))) else {
         return false;
@@ -829,6 +842,7 @@ fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
     !build.is_empty()
         && target != project
         && target.starts_with(&project)
+        && looks_like_build_dir(&target)
         && !keep.iter().any(|dir| fs::canonicalize(project.join(dir)).is_ok_and(|d| d.starts_with(&target)))
 }
 
@@ -847,7 +861,7 @@ pub fn clean(all: bool) {
         keep.extend(["c", "cpp", "obj_c", "obj_cpp"].map(|lang| cfg.src_dir(lang)));
         if !safe_to_remove(Path::new("."), cfg.build_dir(), &keep) {
             eprintln!(
-                "Error: refusing to delete build directory '{}': it must be a folder inside the project that holds no sources.",
+                "Error: refusing to delete build directory '{}': it must be a CMake build folder inside the project, holding no sources.",
                 cfg.build_dir()
             );
             eprintln!("  Check 'build' in .cforge.toml. If that folder really is disposable, delete it by hand.");
@@ -1078,6 +1092,18 @@ mod clean_tests {
         for bad in ["", ".", "..", "../outside", "src", "include", "build/..", outside.as_str()] {
             assert!(!safe_to_remove(&project, bad, &keep), "'{bad}' would have been deleted");
         }
+        // Not named like sources, but not a build folder either.
+        for other in ["docs", ".git"] {
+            fs::create_dir_all(project.join(other)).unwrap();
+            fs::write(project.join(other).join("keep.txt"), "").unwrap();
+            assert!(!safe_to_remove(&project, other, &keep), "'{other}' would have been deleted");
+        }
+        // Real build folders: per-mode, and the pre-0.2 flat layout.
+        fs::write(project.join("out/debug/CMakeCache.txt"), "").unwrap();
+        assert!(safe_to_remove(&project, "out", &keep));
+        fs::write(project.join("build/CMakeCache.txt"), "").unwrap();
+        fs::write(project.join("build/app"), "").unwrap();
+        assert!(safe_to_remove(&project, "build", &keep));
         fs::remove_dir_all(&base).unwrap();
     }
 }
