@@ -220,6 +220,33 @@ fn release_mode_has_its_own_folder() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// Skipping CMake's setup must never skip a change that needs it, and a
+/// failed setup must be retried.
+#[cfg(not(windows))]
+#[test]
+#[ignore = "builds a real project via cmake + a compiler"]
+fn setup_reruns_for_new_files_and_after_a_failure() {
+    let cforge = cforge_bin();
+    let base = scratch_dir("setup_skip");
+    assert_ok(&run(&cforge, &base, &["new-c-app", "proj", "--template", "console-app"]), "scaffold");
+    let project_dir = base.join("proj");
+    assert_ok(&run(&cforge, &project_dir, &["build"]), "first build");
+
+    std::fs::write(project_dir.join("src/extra.c"), "int main(void) { return 0; }\n").unwrap();
+    assert_ok(&run(&cforge, &project_dir, &["build"]), "build after adding a file");
+    assert!(project_dir.join("build/debug/extra_c").exists());
+
+    let cmakelists = project_dir.join("CMakeLists.txt");
+    let good = std::fs::read_to_string(&cmakelists).unwrap();
+    std::fs::write(&cmakelists, format!("{good}\nthis_is_not_a_command()\n")).unwrap();
+    assert!(!run(&cforge, &project_dir, &["build"]).status.success(), "a broken CMakeLists.txt built");
+    assert!(!project_dir.join("build/debug/.cforge-fingerprint").exists(), "a failed setup was recorded");
+    std::fs::write(&cmakelists, good).unwrap();
+    assert_ok(&run(&cforge, &project_dir, &["build"]), "build after fixing CMakeLists.txt");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// `cforge new --ffi rust` spans two build systems: cforge/CMake produces
 /// the shared library, then cargo links against it via a generated
 /// build.rs. Nothing else here exercises that handoff, and only running

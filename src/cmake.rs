@@ -433,7 +433,13 @@ pub fn generate_cforge_config() {
         cfg.src_dir("obj_cpp"),
         cfg.paths.headers,
     );
-    crate::platform::write_file(Path::new(".cforge_config.cmake"), &content);
+    let path = Path::new(".cforge_config.cmake");
+    // CMakeLists.txt includes this file, so rewriting it unchanged would
+    // make every build rerun CMake's setup.
+    if fs::read_to_string(path).is_ok_and(|old| old == content) {
+        return;
+    }
+    crate::platform::write_file(path, &content);
 }
 
 /// Builds the CMakeLists.txt content for a fresh project.
