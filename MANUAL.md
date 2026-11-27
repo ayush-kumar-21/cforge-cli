@@ -68,7 +68,7 @@ A project looks like this:
 
 ```
 myapp/
-├── CMakeLists.txt        generated — regenerate by deleting it and running 'cforge init'
+├── CMakeLists.txt        generated — yours to edit
 ├── .cforge_config.cmake  generated from .cforge.toml — do not edit directly
 ├── .cforge.toml          directory configuration (only if you changed a path)
 ├── langs.txt             enabled languages
@@ -76,8 +76,9 @@ myapp/
 ├── toolchain.txt         per-language compiler pins (only if you set one)
 ├── deps.lock             resolved package names per platform
 ├── src/                  source files for the project's language
-├── include/              public headers
-└── build/                CMake build directory (all artifacts land here)
+├── include/              public headers, in include/<name>/
+├── tests/                one folder per test program
+└── build/                build output: build/debug, build/release, ...
 ```
 
 Every language defaults to `src/` — a project is exactly one language, so
@@ -117,14 +118,20 @@ src/myapp/util.cpp  →  target 'myapp' (one binary, both files linked)
 | Marker | Result |
 |---|---|
 | A `.cforge_lib` file containing `STATIC` or `SHARED` | Built with `add_library` instead of `add_executable` |
-| A directory name ending in `_test` | Also registered with CTest, so `cforge test` runs it |
+| A directory under `tests/` | One test program, registered with CTest and not installed |
+| A directory under `src/` whose name ends in `_test` | Also registered with CTest |
 
-Both markers are what `--template lib` and `--template test` set up for you.
+`--template library` and `--template tested-app` set these up for you. A folder
+name can't be used under both `src/` and `tests/`.
+
+**Older projects.** A `CMakeLists.txt` generated before 0.2 has no `tests/`
+support or default warnings, and cforge never rewrites it. There, `generate
+--template tested-app` puts tests in `src/<name>_test/`.
 
 **Name collisions across languages.** If a project has more than one language
 enabled and both `src/foo.c` and `src/foo.cpp` exist, the target name `foo`
 is ambiguous. Pass the extension to disambiguate: `cforge build foo.c` or
-`cforge build foo.cpp`.
+`cforge build foo.cpp`. A plain `cforge build` builds both.
 
 ---
 
@@ -139,8 +146,9 @@ command word — `cforge -v build foo` and `cforge build foo -v` are identical.
 | `-V`, `--version` | Print the version (`--verbose` adds cmake/compiler/platform info) |
 | `-v`, `--verbose` | Verbose output. `-vv` also echoes every command cforge runs |
 | `-q`, `--quiet` | Suppress cforge's own status messages. The build tool's own output (compiler errors) is unaffected |
-| `--profile <name>` | `debug`, `release`, or `relwithdebinfo`. Maps to `CMAKE_BUILD_TYPE` |
-| `--jobs <n>` | Parallel build and test jobs |
+| `--release` | Optimized build. The default is debug |
+| `--profile <name>` | `debug`, `release`, or `relwithdebinfo`. Maps to `CMAKE_BUILD_TYPE`. Can't contradict `--release` |
+| `--jobs <n>` | Parallel build and test jobs. Builds default to all CPU cores |
 | `--no-color` | Disable ANSI color. `NO_COLOR` in the environment does the same |
 | `--dry-run` | Print what would happen, including file writes, without doing it |
 
@@ -157,23 +165,18 @@ directory plus `build/`, and records it in `langs.txt`. A project is always
 exactly one language at creation — see [`lang add`](#languages) to grow into
 more afterward, deliberately.
 
-**With no `--lang` and no `--template`, run from an interactive terminal**,
-this prompts instead — npm-create-style: pick a language, then a template,
-from arrow-key menus. Both are single-select; a project is always exactly
-one language. This is the same two-step flow `new-<lang>-app` (below) uses,
-except the language step is also a menu rather than being fixed by which
-command you typed.
+**From an interactive terminal, whatever you leave out is asked for** with an
+arrow-key menu: the language if there's no `--lang`, and the template (which can
+be `none`) if there's no `--template`. A project is always exactly one language.
 
-Passing `--lang` and/or `--template` explicitly skips the corresponding
-prompt. So does anywhere without a terminal to prompt on — a script, CI, a
-pipe — which falls back to the old default silently: single language `c`,
-no template.
+Anywhere without a terminal — a script, CI, a pipe — there are no menus: the
+language is `c` unless given, with no template.
 
 | Option | Meaning |
 |---|---|
 | `--lang <lang>` | Language to enable: `c`, `cpp`, `obj_c`, or `obj_cpp`. Default: `c` |
 | `--template <name>` | Scaffold a starter program — see [Templates](#templates) |
-| `--lib-type <kind>` | `static` (default) or `shared`. Only meaningful with `--template lib` |
+| `--lib-type <kind>` | `static` (default) or `shared`. Only meaningful with `--template library` |
 | `--ffi rust` | Scaffold a C ABI boundary plus a Rust `bindings/` crate — see [Rust FFI](#rust-ffi) |
 
 `--template` applies to `--lang` (as typed, or as picked interactively), or
@@ -181,26 +184,15 @@ to C if `--lang` was omitted.
 
 ```sh
 cforge new myapp                # interactive: prompts for language + template
-cforge new myapp --lang cpp     # skips the language prompt only
-cforge new mylib --template lib --lib-type shared
+cforge new myapp --lang cpp     # prompts for the template only
+cforge new mylib --lang cpp --template library --lib-type shared
 ```
 
 Without `--template`, you get the structure and no source code. Add your own
 files to `src/` and they become targets.
 
-#### `cforge new-c-app|new-cpp-app|new-objc-app|new-objcpp-app <name> [options]`
-
-The same thing, with the language fixed by which command you type. If
-`--template` is omitted and you are on an interactive terminal, an arrow-key
-menu picks one (including `none` for a bare project).
-
-```sh
-cforge new-cpp-app myapp                    # menu
-cforge new-cpp-app myapp --template cli     # no menu
-```
-
-`new-objc-app` and `new-objcpp-app` require macOS; they exit with an error
-on Linux and Windows.
+`--lang obj_c` and `--lang obj_cpp` require macOS; they exit with an error on
+Linux and Windows.
 
 #### `cforge new-rust-app <name> [options]`
 
@@ -208,8 +200,9 @@ A plain Rust/Cargo project — **not** a cforge/CMake one. cforge hands off to
 `cargo` entirely and does not build the result.
 
 With `--template` (or the arrow-key menu), it drives `cargo new` and scaffolds
-idiomatic Rust on top: `cli` (clap), `lib`, `header-lib` (an `#[inline]`
-utility crate), `test` (`#[cfg(test)]`), `server` (a `std::net` echo server).
+idiomatic Rust on top: `console-app` (clap), `library`,
+`header-only-library` (an `#[inline]` utility crate), `tested-app`
+(`#[cfg(test)]`), `network-service` (a `std::net` echo server).
 With neither, extra arguments pass straight through to `cargo new`:
 
 ```sh
@@ -236,14 +229,20 @@ libraries.
 
 #### `cforge build [target...]`
 
-Configures if needed, then builds. With no arguments, builds every target
-across the enabled languages. With target names, builds only those.
+Builds in debug mode into `build/debug/` (or the folder for `--release` /
+`--profile`). With no arguments, builds everything in the CMake project; with
+target names, only those. CMake's setup step runs only when something that
+affects it changes: the build files, cforge's project files, compiler settings,
+or which source files exist.
+
+Everything compiles in parallel in a plain `cforge build`. With the Makefile
+generator, naming several targets builds them one after another.
 
 ```sh
 cforge build
 cforge build myapp
 cforge build foo.c              # disambiguate a cross-language name collision
-cforge build --profile release
+cforge build --release
 cforge build --jobs 8
 ```
 
@@ -260,33 +259,42 @@ cforge run myapp -- --flag value
 
 #### `cforge test [filter]`
 
-Runs `ctest` against `build/` with `--output-on-failure`. A filter maps to
-`ctest -R <filter>`, so it is a regular expression matched against test names.
+Runs `ctest` in the current mode's build folder with `--output-on-failure`. A
+filter maps to `ctest -R <filter>`, so it is a regular expression matched
+against test names. Run `cforge build` (with the same mode flag) first.
 
-Tests come from directories whose name ends in `_test` (see
-[How targets are discovered](#how-targets-are-discovered)) — `--template test`
-sets one up.
+Tests come from folders under `tests/`, and from `_test` folders under `src/`
+(see [How targets are discovered](#how-targets-are-discovered)) — `--template
+tested-app` sets one up.
 
 #### `cforge clean [--all]`
 
-Removes build outputs but keeps the CMake cache, so the next build
-reconfigures quickly. `--all` removes `build/` entirely, forcing a full
-reconfigure — the right move when the cache itself is the problem.
+Removes the current mode's build outputs but keeps its CMake cache. `--all`
+deletes the whole build folder, every mode included, forcing a full
+reconfigure — the right move when the cache itself is the problem. For safety,
+`--all` refuses unless the folder is inside the project, holds no sources, and
+looks like CMake build output.
 
 #### `cforge install [--prefix <path>]`
 
 Runs the CMake install step, placing built executables in `<prefix>/bin`.
 With no `--prefix`, CMake's own default applies (`/usr/local` on macOS and
-Linux). Requires a prior `cforge build`.
+Linux). Requires a prior `cforge build` in the same mode
+(`cforge build --release && cforge install --release`).
 
 #### `cforge package [--format <fmt>]`
 
 Packages the project with CPack. Formats: `tgz` (default), `zip`, `dmg`,
-`deb`, `rpm`. Requires a prior `cforge build`.
+`deb`, `rpm`. Requires a prior `cforge build` in the same mode.
 
 ---
 
 ### Toolchain
+
+cforge picks the compiler for you: **Clang on macOS, GCC on Linux and
+Windows**, falling back to the other one if it's missing. To choose differently,
+set `CC`/`CXX`, or pin one for a project with `cforge toolchain use` (a pin wins
+over the variables). A pin is a compiler name or a path outside the project.
 
 #### `cforge doctor`
 
@@ -296,7 +304,7 @@ pinned standards against what the installed compiler actually supports.
 
 #### `cforge toolchain list`
 
-Shows the detected `cc`/`c++` and any per-language overrides from
+Shows the detected compilers and any per-language overrides from
 `toolchain.txt`.
 
 #### `cforge toolchain install <lang> [options]`
@@ -322,7 +330,7 @@ build.
 
 #### `cforge toolchain default`
 
-Clears `toolchain.txt`, returning to system-default compilers.
+Clears `toolchain.txt`, returning to the automatic choice.
 
 #### `cforge toolchain remove <compiler>`
 
@@ -428,6 +436,7 @@ cforge config reset                # back to defaults
 | `obj_c_src` | `src` |
 | `obj_cpp_src` | `src` |
 | `headers` | `include` |
+| `tests` | `tests` |
 | `build` | `build` |
 
 Changing a path does not move existing files — move them yourself, then
@@ -447,11 +456,11 @@ exists.
 |---|---|
 | `--lang <lang>` | `c`, `cpp`, `obj_c`, or `obj_cpp`. Inferred when the project has exactly one language enabled; required otherwise |
 | `--template <name>` | One of the five templates in [Templates](#templates) — omit for a plain empty file |
-| `--lib-type <kind>` | `static` (default) or `shared`. Only meaningful with `--template lib` |
+| `--lib-type <kind>` | `static` (default) or `shared`. Only meaningful with `--template library` |
 
 ```sh
 cforge generate binarySearch --lang cpp   # a single empty file
-cforge generate mylib --template lib      # a library, --lang inferred
+cforge generate mylib --template library  # a library, --lang inferred
 ```
 
 `--template` reuses the exact scaffolding `cforge new --template` uses — the
@@ -462,10 +471,10 @@ single-language unless `--lang` said otherwise at creation time. With zero or
 several languages enabled, `--lang` is required and cforge says so rather
 than guessing.
 
-#### `cforge format [path...]`
+#### `cforge fmt [path...]`
 
-Runs `clang-format -i` over the given paths, or all source directories if none
-are given.
+Runs `clang-format -i` over the given paths, or all source, header, and test
+directories if none are given.
 
 #### `cforge lint [path...]`
 
@@ -476,7 +485,7 @@ given.
 
 Writes `compile_commands.json` at the project root. Run this once so your
 editor or language server (clangd, VS Code, CLion) sees the project's include
-paths and flags.
+paths and flags. It describes the current mode.
 
 ---
 
@@ -523,16 +532,29 @@ with a different file extension.
 
 | Template | Contents |
 |---|---|
-| `cli` | A command-dispatcher app with `greet` and `version` subcommands, split across a main file and a commands module |
-| `lib` | A compiled library: a public header in `include/`, sources in a directory with a `.cforge_lib` marker. `--lib-type static` (default) or `shared` |
-| `header-lib` | A header-only library plus a small example program that uses it |
-| `test` | An app plus a `_test` executable registered with CTest, so `cforge test` runs it |
-| `server` | A minimal cross-platform TCP echo server |
+| `console-app` | A command-dispatcher app with `greet` and `version` subcommands, split across a main file and a commands module |
+| `library` | A compiled library: a public header in `include/<name>/`, sources in a directory with a `.cforge_lib` marker. `--lib-type static` (default) or `shared` |
+| `header-only-library` | A header-only library plus a small example program that uses it |
+| `tested-app` | An app plus a test program in `tests/<name>_test/`, so `cforge test` runs it. The tests keep `assert` on in release builds |
+| `network-service` | A minimal cross-platform TCP echo server |
 
 ```sh
-cforge new-cpp-app myapp --template cli
-cforge new mylib --lang c --template lib --lib-type shared
+cforge new myapp --lang cpp --template console-app
+cforge new mylib --lang c --template library --lib-type shared
 ```
+
+Older names still work, so existing scripts don't need changes:
+
+| Preferred | Also accepted |
+|---|---|
+| `console-app` | `cli` |
+| `library` | `lib` |
+| `header-only-library` | `header-lib` |
+| `tested-app` | `test` |
+| `network-service` | `server` |
+| `new <name> --lang <lang>` | `new-c-app`, `new-cpp-app`, `new-objc-app`, `new-objcpp-app` |
+| `fmt` | `format` |
+| `--release` | `--profile release` |
 
 ---
 
@@ -547,7 +569,8 @@ call into your C++ code:
 
 C++ is enabled automatically, since the implementation is a `.cpp` file. Build
 the C++ side with `cforge build`, then build the Rust side with `cargo` inside
-`bindings/`.
+`bindings/`. The modes must match: `cforge build --release` goes with `cargo
+build --release`.
 
 ---
 
@@ -564,7 +587,7 @@ cforge build
 **Release build with parallel jobs**
 
 ```sh
-cforge build --profile release --jobs 8
+cforge build --release --jobs 8
 ```
 
 **Wire up your editor's language server**
@@ -575,8 +598,8 @@ cforge compdb        # writes compile_commands.json
 
 **Add a test to an existing project**
 
-Create a directory whose name ends in `_test` under a source directory, put a
-program with a `main()` in it, then:
+Create a folder under `tests/` (for an older project, a folder ending in `_test`
+under `src/`), put a program with a `main()` in it, then:
 
 ```sh
 cforge build && cforge test
@@ -616,7 +639,7 @@ echo every command cforge runs underneath.
 | Editor sees no include paths | `cforge compdb` |
 | `obj_c is not supported on this platform` | Objective-C and Objective-C++ require macOS. Use C or C++ instead |
 | Objective-C fails to build on macOS | Install Apple's Command Line Tools: `cforge toolchain install obj_c` |
-| `cforge test` finds no tests | Tests come from directories ending in `_test`. Check the directory name, then `cforge build` before `cforge test` |
+| `cforge test` finds no tests | Put each test program in its own folder under `tests/` (older projects: `src/<name>_test/`), then `cforge build` before `cforge test` |
 
 **Library name mismatches** are the most common failure. The name you pass to
 `cforge add` has to match both the package manager's name and its

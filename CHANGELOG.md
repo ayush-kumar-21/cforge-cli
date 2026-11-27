@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Faster builds
+A plain `cforge build` now compiles everything in parallel on all cores, and
+CMake's setup runs only when something affecting it changes. On a 21-program C++
+project on a 14-core Mac, a clean build went from 9.13s to 1.88s and a no-change
+build from 1.49s to 0.19s (medians of 3).
+
+### Build modes
+Debug is the default and `--release` is new. Output now goes to `build/debug`,
+`build/release`, or `build/relwithdebinfo`.
+
+**Action needed for existing `--ffi rust` projects:** their `bindings/build.rs`
+looks in `build/`. Point it at `build/debug` or `build/release`. Otherwise it
+may fail to link, or silently link a stale library left in `build/`.
+
+Scripts that run a binary straight from `build/` need the mode folder too.
+
+### Compiler choice
+cforge now picks the compiler without asking: Clang on macOS, GCC on Linux and
+Windows. `toolchain use` and `CC`/`CXX` override it. On Windows with no
+compiler, it now installs GCC (WinLibs), falling back to LLVM.
+
+### New project layout
+Public headers go in `include/<name>/` and tests in `tests/`. New
+`CMakeLists.txt` files turn warnings on. Existing ones are left alone.
+Generated tests keep `assert` active in release builds.
+
+### Names
+Templates are now `console-app`, `library`, `header-only-library`,
+`tested-app`, and `network-service`; `format` is `fmt`. Use `new <name> --lang
+<lang>` in place of the `new-*-app` shortcuts (`new-rust-app` stays). All old
+names still work.
+
+### Safety
+- `clean --all` deletes only a CMake build folder inside the project that holds
+  no sources.
+- `toolchain.txt` can't name a relative path or a program inside the project.
+- Symlink loops no longer hang the source scan in `build`, `fmt`, or `lint`.
+
+### Source directory
+
 **Every language now defaults to `src/` instead of `C/`/`CPP/`/`Obj_C/`/
 `Obj_CPP/`.** A project is exactly one language (see 0.1.0's notes below), so
 naming the source directory after which language it is no longer pulls its
