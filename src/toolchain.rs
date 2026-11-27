@@ -25,14 +25,18 @@ fn write_toolchain_file(entries: &[(String, String)]) {
 }
 
 /// A pin may be a name looked up on PATH, or an absolute path outside the
-/// project. toolchain.txt ships with the project and cforge *runs* what it
+/// project. Either way it is one program: with spaces it must be an existing
+/// file, because anything else gets split into a command plus arguments. toolchain.txt ships with the project and cforge *runs* what it
 /// names (even for `doctor`), so a relative path or one inside the project
 /// would let a checkout choose its own program.
 fn is_safe_pin(pin: &str, project: &Path) -> bool {
+    let path = Path::new(pin);
+    if pin.contains(char::is_whitespace) && !(path.is_absolute() && path.is_file()) {
+        return false;
+    }
     if !pin.contains(['/', '\\']) {
         return true;
     }
-    let path = Path::new(pin);
     let resolve = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     path.is_absolute() && !path.starts_with(project) && !resolve(path).starts_with(resolve(project))
 }
@@ -43,7 +47,7 @@ pub fn compiler_for(lang: &str) -> Option<String> {
     let pin = read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)?;
     let project = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
     if !is_safe_pin(&pin, &project) {
-        eprintln!("Error: {TOOLCHAIN_FILE} pins {lang} to '{pin}', a relative path or one inside this project.");
+        eprintln!("Error: {TOOLCHAIN_FILE} pins {lang} to '{pin}', which isn't allowed: it has arguments, is a relative path, or is inside this project.");
         eprintln!("  Use a compiler name or a path outside the project, or run 'cforge toolchain default'.");
         std::process::exit(1);
     }
@@ -260,6 +264,23 @@ mod tests {
         for good in ["gcc", "clang", "gcc-14", "apple-clang", outside] {
             assert!(is_safe_pin(good, &project), "{good} was rejected");
         }
+    }
+
+    /// $CC may be a command line, so settings get split at spaces. A pin comes
+    /// from the project and must never be able to add arguments that way.
+    #[test]
+    fn pins_cannot_smuggle_arguments() {
+        let project = std::env::temp_dir().join("some_project");
+        for bad in ["sh -c reboot", "python3\t-cprint(1)", "/bin/sh -c reboot", "env sh"] {
+            assert!(!is_safe_pin(bad, &project), "'{bad}' was accepted");
+        }
+        // A real program whose path contains a space is still one program.
+        let dir = std::env::temp_dir().join(format!("cforge test space {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let spaced = dir.join("my clang");
+        fs::write(&spaced, "").unwrap();
+        assert!(is_safe_pin(&spaced.display().to_string(), &project));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
