@@ -114,11 +114,51 @@ fn resolve_with(base: &Path, dirs: &LangDirs, name: &str) -> ResolvedTarget {
         }
     }
 
+    // Folders under tests/ are test programs, if this CMakeLists.txt builds
+    // them.
+    let test_dir = base.join(&Config::load_from(base).paths.tests).join(name);
+    if builds_tests_dir(base) && test_dir.is_dir() {
+        if let Some((_, _, suffix)) = dirs.iter().find(|(_, ext, _)| dir_contains_ext(&test_dir, ext)) {
+            found.push(TargetFile { path: test_dir, suffix, is_app: true });
+        }
+    }
+
     match found.len() {
         0 => ResolvedTarget::NotFound,
         1 => ResolvedTarget::Found(found.into_iter().next().unwrap()),
         _ => ResolvedTarget::Ambiguous(found.into_iter().map(|t| t.path).collect()),
     }
+}
+
+fn builds_tests_dir(base: &Path) -> bool {
+    fs::read_to_string(base.join("CMakeLists.txt")).is_ok_and(|s| crate::cmake::supports_tests_dir(&s))
+}
+
+/// Names of the folders directly under tests/ that hold sources, or nothing
+/// when this project's CMakeLists.txt doesn't build them.
+fn test_folder_names(base: &Path, dirs: &LangDirs) -> Vec<String> {
+    if !builds_tests_dir(base) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(base.join(&Config::load_from(base).paths.tests)) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| dirs.iter().any(|(_, ext, _)| dir_contains_ext(&e.path(), ext)))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// An app folder in src/ and a test folder with one name would be two CMake
+/// targets with one name. Returns the first such pair.
+fn clashing_test_folders(base: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let dirs = lang_dirs_in(base);
+    let tests = base.join(Config::load_from(base).paths.tests);
+    test_folder_names(base, &dirs).into_iter().find_map(|name| {
+        dirs.iter()
+            .map(|(dir, ext, _)| (base.join(dir).join(&name), ext))
+            .find(|(app, ext)| dir_contains_ext(app, ext))
+            .map(|(app, _)| (app, tests.join(&name)))
+    })
 }
 
 pub fn resolve_target(name: &str) -> ResolvedTarget {
@@ -196,6 +236,38 @@ mod resolve_tests {
     }
 
     #[test]
+    fn finds_test_folders_only_when_cmakelists_builds_them() {
+        let base = scratch_dir("testsdir");
+        fs::create_dir_all(base.join("tests/demo_test")).unwrap();
+        fs::write(base.join("tests/demo_test/test_main.cpp"), "").unwrap();
+
+        // An older project's tests/ folder is its own business.
+        assert!(matches!(resolve_target_in(&base, "demo_test"), ResolvedTarget::NotFound));
+
+        fs::write(base.join("CMakeLists.txt"), "set(CFORGE_TESTS tests)").unwrap();
+        match resolve_target_in(&base, "demo_test") {
+            ResolvedTarget::Found(t) => {
+                assert!(t.is_app);
+                assert_eq!(t.path, base.join("tests").join("demo_test"));
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert!(clashing_test_folders(&base).is_none());
+
+        fs::create_dir_all(base.join("src/demo_test")).unwrap();
+        fs::write(base.join("src/demo_test/test_main.cpp"), "").unwrap();
+        match resolve_target_in(&base, "demo_test") {
+            ResolvedTarget::Ambiguous(paths) => assert_eq!(paths.len(), 2),
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+        assert_eq!(
+            clashing_test_folders(&base),
+            Some((base.join("src").join("demo_test"), base.join("tests").join("demo_test")))
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn empty_directory_is_not_an_app_target() {
         let base = scratch_dir("emptyapp");
         fs::create_dir_all(base.join("src").join("notanapp")).unwrap();
@@ -259,40 +331,23 @@ fn read_libs() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `cforge toolchain use <lang> <compiler>` (toolchain.rs) records a
-/// compiler *family* (gcc/clang/mingw/msvc/apple-clang) in toolchain.txt;
-/// `resolve_binary` turns that into the real binary name (g++ vs gcc,
-/// clang++ vs clang, and the real Homebrew gcc-NN on macOS instead of
-/// Apple clang's `gcc` alias). Absent an override, cmake picks its own
-/// default (PKG_CONFIG_PATH env var, set by the caller, covers macOS).
-fn compiler_override(lang: &str) -> Option<String> {
-    crate::toolchain::compiler_for(lang).map(|family| crate::toolchain::resolve_binary(lang, &family))
-}
-
 fn configure_extra_args() -> Vec<String> {
-    let mut args = Vec::new();
-    let libs = read_libs();
-
-    let c = compiler_override("c");
-    let cxx = compiler_override("cpp");
-
-    match os() {
-        Os::Windows => {
-            args.push("-G".to_string());
-            args.push("Ninja".to_string());
-            args.push(format!("-DCMAKE_C_COMPILER={}", c.unwrap_or_else(|| platform::c_compiler().to_string())));
-            args.push(format!("-DCMAKE_CXX_COMPILER={}", cxx.unwrap_or_else(|| platform::cxx_compiler().to_string())));
-            if !libs.is_empty() {
-                args.push(format!("-DCMAKE_TOOLCHAIN_FILE={}", vcpkg_toolchain_file().display()));
-            }
+    // Always exported, so `compdb` and editors need no separate setup.
+    let mut args = vec!["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_string()];
+    if os() == Os::Windows {
+        args.push("-G".to_string());
+        args.push("Ninja".to_string());
+        if !read_libs().is_empty() {
+            args.push(format!("-DCMAKE_TOOLCHAIN_FILE={}", vcpkg_toolchain_file().display()));
         }
-        _ => {
-            if let Some(c) = c {
-                args.push(format!("-DCMAKE_C_COMPILER={c}"));
-            }
-            if let Some(cxx) = cxx {
-                args.push(format!("-DCMAKE_CXX_COMPILER={cxx}"));
-            }
+    }
+    for (var, compiler) in
+        [("CMAKE_C_COMPILER", platform::c_compiler()), ("CMAKE_CXX_COMPILER", platform::cxx_compiler())]
+    {
+        // A $CC like "ccache gcc" is a command line, not a program. CMake
+        // splits that itself when it reads the variable, so leave it alone.
+        if command_exists(&compiler) || Path::new(&compiler).is_file() {
+            args.push(format!("-D{var}={compiler}"));
         }
     }
     args
@@ -415,6 +470,7 @@ fn discover_all_targets() -> Vec<TargetFile> {
             }
         }
     }
+    names.extend(test_folder_names(base, &dirs));
     names
         .into_iter()
         .filter_map(|name| match resolve_with(base, &dirs, &name) {
@@ -422,14 +478,11 @@ fn discover_all_targets() -> Vec<TargetFile> {
             ResolvedTarget::NotFound => None,
             // Two files sharing a base name across languages (e.g.
             // C/creditCard.c and CPP/creditCard.cpp) can't both become a
-            // plain `creditCard` build target — silently dropping both, as
-            // this used to do, meant a `cforge build` with no arguments
-            // built neither and said nothing. Warn and skip instead; the
-            // extension-qualified form (`cforge build creditCard.c`)
-            // builds either one explicitly.
+            // plain `creditCard` target. CMake's `all` still builds both,
+            // so only say how to name one of them.
             ResolvedTarget::Ambiguous(paths) => {
                 let list = paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
-                eprintln!("warning: '{name}' is ambiguous ({list}) — skipped. Build it explicitly, e.g. 'cforge build {name}.c'.");
+                eprintln!("warning: '{name}' is ambiguous ({list}) — to build or run just one, add the extension, e.g. 'cforge run {name}.c'.");
                 None
             }
         })
@@ -480,7 +533,86 @@ fn resolve_or_die(name: &str) -> TargetFile {
     }
 }
 
-fn configure(build_dir: &Path) {
+const FINGERPRINT_FILE: &str = ".cforge-fingerprint";
+
+/// Every file under `dir`, descending into the folders `enter` accepts.
+/// `visited` holds resolved folder paths so symlink loops end: symlinked
+/// source folders are still followed, but each real folder only once.
+pub fn walk_files(
+    dir: &Path,
+    enter: &dyn Fn(&Path) -> bool,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+    out: &mut Vec<std::path::PathBuf>,
+) {
+    if !fs::canonicalize(dir).is_ok_and(|real| visited.insert(real)) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    // Sorted so that which of two links to one folder wins never varies.
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            if enter(&path) {
+                walk_files(&path, enter, visited, out);
+            }
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Hash of everything that can change what CMake's setup step produces:
+/// its arguments, the project's settings files, and which source files
+/// exist. The file list matters because a CMakeLists.txt that globs without
+/// CONFIGURE_DEPENDS never notices a new file by itself. Source *contents*
+/// are left out: rebuilding those is the build tool's job.
+fn configure_fingerprint(root: &Path, args: &[String], pkg_config_path: &str) -> String {
+    let cfg = Config::load_from(root);
+    let mut input = format!("{args:?}\n{pkg_config_path:?}\n");
+    let add_file = |input: &mut String, path: &Path| {
+        // Debug formatting keeps "missing" distinct from "empty" and stops
+        // one file's contents from running into the next.
+        input.push_str(&format!("{path:?}={:?}\n", fs::read(path).ok()));
+    };
+    for name in ["CMakeLists.txt", ".cforge.toml", "langs.txt", "libs.txt", "toolchain.txt"] {
+        add_file(&mut input, &root.join(name));
+    }
+
+    let mut paths = Vec::new();
+    let dirs = ["c", "cpp", "obj_c", "obj_cpp"]
+        .map(|lang| cfg.src_dir(lang))
+        .into_iter()
+        .chain([cfg.paths.headers.as_str(), cfg.paths.tests.as_str()]);
+    // Skips hidden folders and the build tree, which is reachable when a
+    // source directory is configured as ".".
+    let build_root = root.join(cfg.build_dir());
+    let enter = |p: &Path| p != build_root && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    let mut visited = Default::default();
+    for dir in dirs.collect::<std::collections::BTreeSet<_>>() {
+        walk_files(&root.join(dir), &enter, &mut visited, &mut paths);
+    }
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        if path.file_name().is_some_and(|n| n == ".cforge_lib") {
+            add_file(&mut input, &path);
+        } else {
+            input.push_str(&format!("{path:?}\n"));
+        }
+    }
+    crate::sha256::hex(input.as_bytes())
+}
+
+/// True when the last successful setup in `build_dir` used `fingerprint`.
+fn is_configured(build_dir: &Path, fingerprint: &str) -> bool {
+    build_dir.join("CMakeCache.txt").is_file()
+        && fs::read_to_string(build_dir.join(FINGERPRINT_FILE)).is_ok_and(|saved| saved == fingerprint)
+}
+
+/// Runs CMake's setup step in `build_dir`, unless nothing it depends on has
+/// changed since it last succeeded.
+pub fn configure(build_dir: &Path) {
     // .cforge_config.cmake is what tells CMake where the sources live. It
     // was only rewritten by `cforge config set`, so hand-editing
     // .cforge.toml (which the generated file's own header tells you to do)
@@ -507,9 +639,7 @@ fn configure(build_dir: &Path) {
 
     let flags = crate::flags::get();
     let mut args = configure_extra_args();
-    if let Some(profile) = flags.profile {
-        args.push(format!("-DCMAKE_BUILD_TYPE={}", profile.cmake_value()));
-    }
+    args.push(format!("-DCMAKE_BUILD_TYPE={}", flags.mode().cmake_value()));
 
     // Not "..": a configured build directory can be nested ("out/debug"),
     // and one `..` from there is not the source tree.
@@ -519,8 +649,17 @@ fn configure(build_dir: &Path) {
     });
     let mut configure_cmd = Command::new("cmake");
     configure_cmd.arg(&source_dir).args(&args).current_dir(build_dir);
-    if let Some(pkg_config_path) = extra_pkg_config_path() {
-        configure_cmd.env("PKG_CONFIG_PATH", pkg_config_path);
+    let pkg_config_path = extra_pkg_config_path();
+    if let Some(path) = &pkg_config_path {
+        configure_cmd.env("PKG_CONFIG_PATH", path);
+    }
+    // $CC/$CXX join the hash for values passed to CMake through the
+    // environment rather than as -D arguments.
+    let mut inputs = args.clone();
+    inputs.extend(["CC", "CXX"].map(|v| std::env::var(v).unwrap_or_default()));
+    let fingerprint = configure_fingerprint(&source_dir, &inputs, pkg_config_path.as_deref().unwrap_or_default());
+    if !flags.dry_run && is_configured(build_dir, &fingerprint) {
+        return;
     }
     if flags.verbose >= 2 || flags.dry_run {
         println!("+ cmake {} {} (in {})", source_dir.display(), args.join(" "), build_dir.display());
@@ -528,6 +667,8 @@ fn configure(build_dir: &Path) {
     if flags.dry_run {
         return;
     }
+    // Forget the old result first, so a failed or interrupted setup reruns.
+    fs::remove_file(build_dir.join(FINGERPRINT_FILE)).ok();
     let status = configure_cmd.stdout(std::process::Stdio::null()).status().unwrap_or_else(|e| {
         eprintln!("Error: failed to run cmake: {e}");
         std::process::exit(1);
@@ -536,6 +677,7 @@ fn configure(build_dir: &Path) {
         eprintln!("Error: cmake configure failed.");
         std::process::exit(1);
     }
+    platform::write_file(&build_dir.join(FINGERPRINT_FILE), &fingerprint);
 }
 
 /// The CMake target name for a resolved target: `<name>_<suffix>` for a
@@ -548,12 +690,6 @@ fn target_name(target_file: &TargetFile) -> String {
         let stem = target_file.path.file_stem().unwrap().to_string_lossy().to_string();
         format!("{stem}_{}", target_file.suffix)
     }
-}
-
-fn build_target(build_dir: &Path, target_file: &TargetFile) -> String {
-    let target = target_name(target_file);
-    build_named_target(build_dir, &target);
-    target
 }
 
 /// Finds `<cpp_src>/*_ffi.cpp` files (from `cforge new --ffi rust`) and
@@ -579,15 +715,30 @@ fn discover_ffi_lib_targets() -> Vec<String> {
         .collect()
 }
 
-fn build_named_target(build_dir: &Path, target: &str) {
-    let flags = crate::flags::get();
-    let mut args = vec!["--build".to_string(), ".".to_string(), "--target".to_string(), target.to_string()];
-    if let Some(jobs) = flags.jobs {
-        args.push("-j".to_string());
-        args.push(jobs.to_string());
+/// What to ask CMake to build. With nothing requested that is `all`: only
+/// then does the Makefile generator compile separate targets in parallel.
+fn build_goals(everything: bool, mut names: Vec<String>) -> Vec<String> {
+    if everything {
+        return vec!["all".to_string()];
     }
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    platform::run_or_die_in(build_dir, "cmake", &arg_refs, &format!("build failed for target '{target}'"));
+    // `cforge build a a` names one target twice.
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// One `cmake --build` for every target, so the build tool can compile
+/// across targets in parallel.
+fn build_named_targets(build_dir: &Path, targets: &[String]) {
+    let jobs = crate::flags::get()
+        .jobs
+        .map(|j| j as usize)
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    let jobs = jobs.to_string();
+    let mut args = vec!["--build", ".", "--parallel", &jobs, "--target"];
+    args.extend(targets.iter().map(|t| t.as_str()));
+    let context = format!("build failed (targets: {})", targets.join(", "));
+    platform::run_or_die_in(build_dir, "cmake", &args, &context);
 }
 
 /// Builds the given targets (all targets found if `targets` is empty).
@@ -595,7 +746,24 @@ fn build_named_target(build_dir: &Path, target: &str) {
 /// order they were built, so callers like `run()` can reuse the
 /// resolution instead of re-scanning the filesystem.
 pub fn build(targets: &[String]) -> Vec<TargetFile> {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    // Checked first: CMake's own error for this doesn't name the folders.
+    if let Some((app, test)) = clashing_test_folders(Path::new(".")) {
+        eprintln!(
+            "Error: {} and {} would both build a target with the same name. Rename or move one.",
+            app.display(),
+            test.display()
+        );
+        std::process::exit(1);
+    }
+    let root = std::path::PathBuf::from(Config::load().build_dir());
+    if root.join("CMakeCache.txt").is_file() && !crate::flags::get().quiet {
+        eprintln!(
+            "warning: {0}/ still holds output from an older cforge. New builds go to {0}/<mode>/, so anything \
+             directly in {0}/ is stale. Remove it with 'cforge clean --all'.",
+            root.display()
+        );
+    }
+    let build_dir = &mode_dir();
     configure(build_dir);
 
     let resolved: Vec<TargetFile> = if targets.is_empty() {
@@ -604,19 +772,18 @@ pub fn build(targets: &[String]) -> Vec<TargetFile> {
         targets.iter().map(|name| resolve_or_die(name)).collect()
     };
 
-    for t in &resolved {
-        build_target(build_dir, t);
-        platform::status(&format!("Built {}", t.path.display()));
-    }
-
     // Only auto-build FFI shared libraries on the no-args "build everything"
     // path — an explicit `cforge build <name>` should build exactly what
     // was asked for, not silently pull in the FFI library too.
-    if targets.is_empty() {
-        for lib_target in discover_ffi_lib_targets() {
-            build_named_target(build_dir, &lib_target);
-            platform::status(&format!("Built lib{lib_target} (FFI)"));
-        }
+    let ffi = if targets.is_empty() { discover_ffi_lib_targets() } else { Vec::new() };
+    let names = resolved.iter().map(target_name).collect();
+    build_named_targets(build_dir, &build_goals(targets.is_empty(), names));
+
+    for t in &resolved {
+        platform::status(&format!("Built {}", t.path.display()));
+    }
+    for lib in &ffi {
+        platform::status(&format!("Built lib{lib} (FFI)"));
     }
 
     resolved
@@ -632,7 +799,7 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
     });
 
     let exe_name = target_name(&target_file);
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = &mode_dir();
     let exe = build_dir.join(&exe_name);
 
     if crate::flags::get().dry_run {
@@ -642,11 +809,11 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
 
     let exe_win = build_dir.join(format!("{exe_name}.exe"));
     let exe_path = if exe.is_file() {
-        exe
+        exe.clone()
     } else if exe_win.is_file() {
         exe_win
     } else {
-        eprintln!("Error: could not find executable 'build/{exe_name}' after building.");
+        eprintln!("Error: could not find executable '{}' after building.", exe.display());
         std::process::exit(1);
     };
 
@@ -661,34 +828,83 @@ pub fn run(target: &str, program_args: &[String]) -> ! {
     }
 }
 
+/// A folder cforge or CMake made: empty, a flat CMake build, or nothing but
+/// mode folders.
+fn looks_like_build_dir(dir: &Path) -> bool {
+    dir.join("CMakeCache.txt").is_file()
+        || fs::read_dir(dir).is_ok_and(|entries| {
+            // Finder and Git drop these into folders; they say nothing.
+            entries.flatten().filter(|e| e.file_name() != ".DS_Store" && e.file_name() != ".gitignore").all(|e| {
+                use crate::flags::Profile::{Debug, RelWithDebInfo, Release};
+                [Debug, Release, RelWithDebInfo].iter().any(|m| e.file_name() == m.dir_name())
+            })
+        })
+}
+
+/// Whether `clean --all` may delete `build`: it must resolve to a folder
+/// strictly inside `project` that doesn't hold any of the `keep` folders and
+/// looks like a build folder.
+fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
+    let (Ok(project), Ok(target)) = (fs::canonicalize(project), fs::canonicalize(project.join(build))) else {
+        return false;
+    };
+    !build.is_empty()
+        && target != project
+        && target.starts_with(&project)
+        && looks_like_build_dir(&target)
+        && !keep.iter().any(|dir| fs::canonicalize(project.join(dir)).is_ok_and(|d| d.starts_with(&target)))
+}
+
 pub fn clean(all: bool) {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
-    if !build_dir.exists() {
-        platform::status("Nothing to clean (no build/ directory).");
+    let root = std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = if all { root.clone() } else { mode_dir() };
+    // Without --all, a mode that was never configured has nothing for CMake
+    // to clean.
+    if !build_dir.exists() || (!all && !build_dir.join("CMakeCache.txt").exists()) {
+        platform::status(&format!("Nothing to clean in {}/.", build_dir.display()));
         return;
     }
     if all {
+        let cfg = Config::load();
+        let mut keep = vec![cfg.paths.headers.as_str(), cfg.paths.tests.as_str()];
+        keep.extend(["c", "cpp", "obj_c", "obj_cpp"].map(|lang| cfg.src_dir(lang)));
+        if !safe_to_remove(Path::new("."), cfg.build_dir(), &keep) {
+            eprintln!(
+                "Error: refusing to delete build directory '{}': it must be a CMake build folder inside the project, holding no sources.",
+                cfg.build_dir()
+            );
+            eprintln!("  Check 'build' in .cforge.toml. If that folder really is disposable, delete it by hand.");
+            std::process::exit(1);
+        }
         if crate::flags::get().dry_run {
-            println!("+ rm -rf {}", build_dir.display());
+            println!("+ rm -rf {}", root.display());
             return;
         }
-        fs::remove_dir_all(build_dir).unwrap_or_else(|e| {
-            eprintln!("Error: could not remove {}: {e}", build_dir.display());
+        fs::remove_dir_all(&root).unwrap_or_else(|e| {
+            eprintln!("Error: could not remove {}: {e}", root.display());
             std::process::exit(1);
         });
-        platform::status("Removed build/ (including the CMake cache).");
+        platform::status(&format!("Removed {}/ (every mode, including CMake caches).", root.display()));
     } else {
-        platform::run_or_die_in(build_dir, "cmake", &["--build", ".", "--target", "clean"], "clean failed");
-        platform::status("Cleaned build outputs (CMake cache kept).");
+        platform::run_or_die_in(&build_dir, "cmake", &["--build", ".", "--target", "clean"], "clean failed");
+        platform::status(&format!("Cleaned build outputs in {}/ (CMake cache kept).", build_dir.display()));
     }
+}
+
+/// The selected mode's folder, e.g. build/debug.
+fn mode_dir() -> std::path::PathBuf {
+    Config::load().mode_dir(crate::flags::get().mode())
 }
 
 /// Named `run_tests` rather than `test` to avoid any confusion with
 /// `#[cfg(test)]` in this same file.
 pub fn run_tests(filter: Option<&str>) {
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
+    let build_dir = &mode_dir();
     if !build_dir.join("CMakeCache.txt").exists() {
-        eprintln!("Error: no configured build in build/ — run 'cforge build' first.");
+        eprintln!(
+            "Error: no configured build in {}/ — run 'cforge build' first, with the same --release/--profile.",
+            build_dir.display()
+        );
         std::process::exit(1);
     }
     let flags = crate::flags::get();
@@ -701,10 +917,8 @@ pub fn run_tests(filter: Option<&str>) {
         args.push("-j".to_string());
         args.push(jobs.to_string());
     }
-    if let Some(profile) = flags.profile {
-        args.push("--build-config".to_string());
-        args.push(profile.cmake_value().to_string());
-    }
+    args.push("--build-config".to_string());
+    args.push(flags.mode().cmake_value().to_string());
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if !platform::run_in(build_dir, "ctest", &arg_refs) {
         std::process::exit(1);
@@ -867,6 +1081,43 @@ pub fn search(query: &str) {
 }
 
 #[cfg(test)]
+mod clean_tests {
+    use super::*;
+
+    /// `paths.build` comes from the project's .cforge.toml and `clean --all`
+    /// deletes it recursively.
+    #[test]
+    fn clean_all_only_deletes_a_dedicated_folder_inside_the_project() {
+        let base = std::env::temp_dir().join(format!("cforge_test_cleanall_{}", std::process::id()));
+        let project = base.join("project");
+        for dir in ["project/src", "project/include", "project/build", "project/out/debug", "outside"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let keep = ["src", "include"];
+        for good in ["build", "out/debug"] {
+            assert!(safe_to_remove(&project, good, &keep), "{good} was refused");
+        }
+        let outside = base.join("outside").display().to_string();
+        for bad in ["", ".", "..", "../outside", "src", "include", "build/..", outside.as_str()] {
+            assert!(!safe_to_remove(&project, bad, &keep), "'{bad}' would have been deleted");
+        }
+        // Not named like sources, but not a build folder either.
+        for other in ["docs", ".git"] {
+            fs::create_dir_all(project.join(other)).unwrap();
+            fs::write(project.join(other).join("keep.txt"), "").unwrap();
+            assert!(!safe_to_remove(&project, other, &keep), "'{other}' would have been deleted");
+        }
+        // Real build folders: per-mode, and the pre-0.2 flat layout.
+        fs::write(project.join("out/debug/CMakeCache.txt"), "").unwrap();
+        assert!(safe_to_remove(&project, "out", &keep));
+        fs::write(project.join("build/CMakeCache.txt"), "").unwrap();
+        fs::write(project.join("build/app"), "").unwrap();
+        assert!(safe_to_remove(&project, "build", &keep));
+        fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod libs_tests {
     use super::*;
     use std::fs;
@@ -879,5 +1130,96 @@ mod libs_tests {
             let remaining = fs::read_to_string("libs.txt").unwrap();
             assert_eq!(remaining, "sqlite3\n");
         });
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+
+    /// Naming targets one by one makes CMake's Makefile build them in turn
+    /// (its top level is .NOTPARALLEL), so "everything" must mean `all`.
+    #[test]
+    fn building_everything_asks_cmake_for_all() {
+        let named = vec!["b".to_string(), "a".to_string(), "b".to_string()];
+        assert_eq!(build_goals(true, named.clone()), ["all"]);
+        assert_eq!(build_goals(false, named), ["a", "b"]);
+    }
+
+    /// Two links back to the parent would otherwise be walked about 2^32
+    /// times before the OS gave up on the path.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loops_are_walked_once() {
+        let base = std::env::temp_dir().join(format!("cforge_test_symloop_{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/main.c"), "").unwrap();
+        std::os::unix::fs::symlink(".", base.join("src/a")).unwrap();
+        std::os::unix::fs::symlink(".", base.join("src/b")).unwrap();
+
+        let (done, wait) = std::sync::mpsc::channel();
+        let root = base.clone();
+        std::thread::spawn(move || {
+            let mut files = Vec::new();
+            walk_files(&root.join("src"), &|_| true, &mut Default::default(), &mut files);
+            done.send(files.len()).ok();
+        });
+        assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(5)), Ok(1));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn fingerprint_changes_exactly_when_setup_must_rerun() {
+        let base = std::env::temp_dir().join(format!("cforge_test_fingerprint_{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        fs::create_dir_all(base.join("src/app")).unwrap();
+        fs::write(base.join("src/app/main.c"), "").unwrap();
+        let args = ["-DCMAKE_BUILD_TYPE=Debug".to_string()];
+        let current = || configure_fingerprint(&base, &args, "");
+
+        let first = current();
+        assert_eq!(first, current());
+        assert_ne!(first, configure_fingerprint(&base, &["-DCMAKE_BUILD_TYPE=Release".to_string()], ""));
+        assert_ne!(first, configure_fingerprint(&base, &args, "/x"));
+
+        // Editing a source file's contents is the build tool's business.
+        fs::write(base.join("src/app/main.c"), "int main(void) { return 0; }").unwrap();
+        assert_eq!(first, current());
+
+        let mut last = first;
+        for path in [
+            "src/new.c",
+            "tests/app_test/test_main.c",
+            "src/app/more.c",
+            "src/app/.cforge_lib",
+            "include/app/app.h",
+            "CMakeLists.txt",
+            ".cforge.toml",
+            "langs.txt",
+            "libs.txt",
+            "toolchain.txt",
+        ] {
+            fs::create_dir_all(base.join(path).parent().unwrap()).unwrap();
+            fs::write(base.join(path), "").unwrap();
+            let next = current();
+            assert_ne!(last, next, "adding {path} must rerun setup");
+            last = next;
+        }
+        for path in ["CMakeLists.txt", "libs.txt", "src/app/.cforge_lib"] {
+            fs::write(base.join(path), "# edited").unwrap();
+            let next = current();
+            assert_ne!(last, next, "editing {path} must rerun setup");
+            last = next;
+        }
+
+        let build = base.join("build");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join(FINGERPRINT_FILE), &last).unwrap();
+        assert!(!is_configured(&build, &last), "no CMakeCache.txt");
+        fs::write(build.join("CMakeCache.txt"), "").unwrap();
+        assert!(is_configured(&build, &last));
+        assert!(!is_configured(&build, "different"));
+        fs::remove_dir_all(&base).unwrap();
     }
 }

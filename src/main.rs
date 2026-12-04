@@ -29,10 +29,6 @@ pub fn usage() -> ! {
         "<name> [opts]",
         "Scaffold a new project — bare, picks a language+template interactively; run 'cforge new -h' for opts",
     );
-    row("new-c-app", "<name> [opts]", "Scaffold a C project; picks a template from a menu unless --template is given");
-    row("new-cpp-app", "<name> [opts]", "Same as new-c-app, for C++");
-    row("new-objc-app", "<name> [opts]", "Same as new-c-app, for Objective-C (macOS only)");
-    row("new-objcpp-app", "<name> [opts]", "Same as new-c-app, for Objective-C++ (macOS only)");
     row(
         "new-rust-app",
         "<name> [opts]",
@@ -82,7 +78,7 @@ pub fn usage() -> ! {
     println!();
     println!("CODE");
     row("generate", "<name> [opts]", "Create a file, or --template for a library/app; run 'cforge generate -h'");
-    row("format", "[path...]", "Run clang-format over source files");
+    row("fmt", "[path...]", "Run clang-format over source files");
     row("lint", "[path...]", "Run clang-tidy over source files");
     row("compdb", "", "Write compile_commands.json for editor/tool integration");
     println!();
@@ -95,10 +91,14 @@ pub fn usage() -> ! {
     row("-V, --version", "", "Print version and exit (--verbose adds cmake/compiler/platform info)");
     row("-v, --verbose", "", "Verbose output (-vv also echoes every command)");
     row("-q, --quiet", "", "Suppress cforge's own status/progress messages (the underlying build tool's own output, e.g. compiler errors during 'build', is unaffected)");
+    row("--release", "", "Optimized build (default is debug); each mode has its own folder under build/");
     row("--profile <name>", "", "debug | release | relwithdebinfo");
     row("--jobs <n>", "", "Parallel build/test jobs");
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
     row("--dry-run", "", "Print actions (including local file writes) without executing them");
+    println!();
+    println!("Older names still work: new-c-app, new-cpp-app, new-objc-app, new-objcpp-app, format,");
+    println!("and the templates cli, lib, header-lib, test, server.");
     println!();
     println!("lang = c|cpp|obj_c|obj_cpp (obj_c/obj_cpp are macOS-only; c/cpp build everywhere)");
     println!("std keys = c|cxx|objc|objcpp (same four languages, spelled to match CMAKE_<X>_STANDARD)");
@@ -111,13 +111,12 @@ pub fn usage() -> ! {
     for line in [
         "cforge new myapp",
         "cforge new myapp --lang cpp",
-        "cforge new mytool --template cli",
-        "cforge new mylib --template lib --lib-type shared",
-        "cforge new myheaders --template header-lib",
-        "cforge new mytested --template test",
-        "cforge new myserver --template server",
-        "cforge new-c-app myapp",
-        "cforge new-cpp-app myapp --template cli",
+        "cforge new mytool --template console-app",
+        "cforge new mylib --template library --lib-type shared",
+        "cforge new myheaders --template header-only-library",
+        "cforge new mytested --template tested-app",
+        "cforge new myserver --template network-service",
+        "cforge new myapp --lang cpp --template console-app",
         "cforge new-rust-app myapp --lib",
         "cforge init",
         "cforge info",
@@ -138,8 +137,8 @@ pub fn usage() -> ! {
         "cforge remove openssl",
         "cforge search openssl",
         "cforge generate binarySearch --lang cpp",
-        "cforge generate mylib --template lib",
-        "cforge format",
+        "cforge generate mylib --template library",
+        "cforge fmt",
         "cforge package --format zip",
         "cforge self-update",
         "cforge self-uninstall",
@@ -166,12 +165,9 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              Scaffolds a new project directory: creates <name>/, writes CMakeLists.txt,\n\
              creates the language's source directory plus build/, and enables it (default:\n\
              c — a project is always exactly one language).\n\n\
-             With neither --lang nor --template given, and run from an interactive\n\
-             terminal, prompts for a language then a template instead — npm-create-style,\n\
-             the same two-step flow 'new-<lang>-app' uses except the language step is a\n\
-             menu too. Both are single-select. Pass --lang explicitly to skip the prompts\n\
-             (a script, CI, or a non-interactive shell gets the old default automatically:\n\
-             c, no template).\n\n\
+             From an interactive terminal, leaving out --template shows a template menu,\n\
+             preceded by a language menu if --lang is missing too. A script, CI, or any non-interactive\n\
+             shell gets the defaults instead: c, no template.\n\n\
              Options:\n\
              \x20\x20--lang <lang>      Language to enable: c|cpp|obj_c|obj_cpp\n\
              \x20\x20--ffi rust         Scaffold a C ABI boundary (include/<name>_ffi.h,\n\
@@ -180,13 +176,13 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              \x20\x20--template <name>  Scaffold a real starter program, natively implemented\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20  for whichever language applies (--lang, or c if --lang\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20  was omitted). One of:\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    cli         a command-line app\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    lib         a compiled library (see --lib-type)\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    header-lib  a header-only library + example\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    test        an app plus a CTest-registered test executable\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    server      a minimal cross-platform TCP echo server\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    console-app          a command-line app\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    library              a compiled library (see --lib-type)\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    header-only-library  a header-only library + example\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    tested-app           an app plus a CTest-registered test executable\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    network-service      a minimal cross-platform TCP echo server\n\
              \x20\x20--lib-type <kind>  static (default) or shared — only used with\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20  --template lib.",
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20  --template library.",
         ),
         ("new-c-app", _) | ("new-cpp-app", _) | ("new-objc-app", _) | ("new-objcpp-app", _) => Some(
             "Usage: cforge new-<c|cpp|objc|objcpp>-app <name> [--template <name>] [--lib-type <kind>]\n\n\
@@ -201,8 +197,9 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              A plain Rust/Cargo project, not a cforge/CMake one — cforge hands off to\n\
              cargo entirely. With --template (or the arrow-key menu, if this is an\n\
              interactive terminal and no --template/extra args were given), drives\n\
-             'cargo new' itself and scaffolds idiomatic Rust source on top: cli (clap),\n\
-             lib, header-lib (#[inline] utility crate), test (#[cfg(test)]), server\n\
+             'cargo new' itself and scaffolds idiomatic Rust source on top: console-app (clap),\n\
+             library, header-only-library (#[inline] utility crate), tested-app\n\
+             (#[cfg(test)]), network-service\n\
              (std::net echo server). With neither, extra arguments pass straight\n\
              through to a plain 'cargo new', e.g. 'cforge new-rust-app mylib --lib'.\n\
              Requires cargo on PATH (rustup.rs).",
@@ -228,11 +225,11 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              Builds a single target, then runs it. Arguments after -- are forwarded\n\
              to the program; the program's exit code becomes cforge's exit code.",
         ),
-        ("test", _) => Some("Usage: cforge test [filter]\n\nRuns 'ctest' against build/. filter maps to 'ctest -R <filter>'."),
+        ("test", _) => Some("Usage: cforge test [filter]\n\nRuns 'ctest' against build/<mode>/. filter maps to 'ctest -R <filter>'."),
         ("clean", _) => Some(
             "Usage: cforge clean [--all]\n\n\
              Default: removes build outputs but keeps the CMake cache (fast reconfigure).\n\
-             --all: removes the build/ directory entirely.",
+             --all: removes the whole build/ directory, every mode included.",
         ),
         ("install", _) => Some(
             "Usage: cforge install [--prefix <path>]\n\n\
@@ -303,20 +300,20 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              Adds to the current project. By default, a single empty source file. With\n\
              --template, the same five real starter templates 'cforge new --template' has —\n\
              this is how to add a library (or app, or test target) to a project that\n\
-             already exists: 'cforge generate mylib --template lib'.\n\n\
+             already exists: 'cforge generate mylib --template library'.\n\n\
              Options:\n\
              \x20\x20--lang <lang>       c|cpp|obj_c|obj_cpp. Inferred when the project has\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20 exactly one language enabled; required otherwise.\n\
-             \x20\x20--template <name>   cli|lib|header-lib|test|server\n\
+             \x20\x20--template <name>   console-app|library|header-only-library|tested-app|network-service\n\
              \x20\x20--lib-type <kind>   static (default) or shared — only used with\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20 --template lib.",
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20 --template library.",
         ),
-        ("format", _) => Some("Usage: cforge format [path...]\n\nRuns clang-format -i over the given paths (default: all source dirs)."),
+        ("fmt", _) | ("format", _) => Some("Usage: cforge fmt [path...]\n\nRuns clang-format -i over the given paths (default: all source dirs)."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: all source dirs)."),
         ("compdb", _) => Some("Usage: cforge compdb\n\nWrites compile_commands.json at the project root."),
         ("config", Some("show")) => Some("Usage: cforge config show\n\nShows current .cforge.toml settings (source directories, build dir)."),
-        ("config", Some("set")) => Some("Usage: cforge config set <key> <path>\n\nSets a source directory path. Keys: c_src, cpp_src, obj_c_src, obj_cpp_src, headers, build."),
-        ("config", Some("reset")) => Some("Usage: cforge config reset\n\nResets all paths in .cforge.toml to defaults (src/ for every language, include/ for headers, build/)."),
+        ("config", Some("set")) => Some("Usage: cforge config set <key> <path>\n\nSets a source directory path. Keys: c_src, cpp_src, obj_c_src, obj_cpp_src, headers, tests, build."),
+        ("config", Some("reset")) => Some("Usage: cforge config reset\n\nResets all paths in .cforge.toml to defaults (src/ for every language, include/ for headers, tests/, build/)."),
         ("config", _) => Some("Usage: cforge config show|set|reset ...\n\nRun 'cforge config <subcommand> -h' for details on a specific one."),
         _ => None,
     };
@@ -427,37 +424,19 @@ fn main() {
             let (ffi, remaining) = split_value_flag(&remaining, "--ffi");
             let (template, remaining) = split_value_flag(&remaining, "--template");
             let (lib_type, remaining) = split_value_flag(&remaining, "--lib-type");
-            if let Some(t) = &template {
-                templates::validate_template(t);
-            }
+            let template = template.map(|t| templates::validate_template(&t).to_string());
             let lib_type = lib_type.unwrap_or_else(|| "static".to_string());
             templates::validate_lib_type(&lib_type);
 
-            // A truly bare `cforge new <name>` — no --lang, no --template —
-            // goes interactive, npm-create-style: pick a language, then a
-            // template, the same two-step flow `new-<lang>-app` uses except
-            // the language step is a menu here too instead of being fixed by
-            // which command you typed. Single-select for the language, same
-            // as the template picker below — a project is one language.
-            //
-            // Any explicit --lang and/or --template opts out of the
-            // corresponding prompt, so scripted/non-interactive use (and the
-            // documented "empty project" flow, `cforge new foo --lang cpp`)
-            // is unaffected. prompt_language() itself falls back to `None`
-            // with nothing prompted at all when there's no tty to ask
-            // (--quiet, --dry-run, or a non-interactive shell) or the user
-            // cancels, in which case this behaves exactly as before: single
-            // language "c", no template.
-            let (lang, template, lib_type) = if lang.is_none() && template.is_none() {
-                match templates::prompt_language() {
-                    Some(picked) => {
-                        let (t, lt) = templates::prompt_choice();
-                        (Some(picked), t, lt)
-                    }
-                    None => (lang, template, lib_type),
-                }
-            } else {
-                (lang, template, lib_type)
+            // The language is asked for only when neither flag was given; the
+            // template whenever --template wasn't. Both prompts return nothing
+            // without a
+            // terminal (a script, CI, --quiet, --dry-run) or on cancel, which
+            // leaves the defaults: language "c", no template.
+            let lang = if lang.is_none() && template.is_none() { templates::prompt_language() } else { lang };
+            let (template, lib_type) = match template {
+                Some(t) => (Some(t), lib_type),
+                None => templates::prompt_template(),
             };
 
             // Which language --template applies to: --lang (as typed, or
@@ -486,7 +465,7 @@ fn main() {
         }
         // npm-create-style shortcuts: the language is picked by which
         // command you type (no --lang needed), then the template is picked
-        // from an arrow-key menu (templates::prompt_choice) unless
+        // from an arrow-key menu (templates::prompt_template) unless
         // --template was given explicitly. obj_c/obj_cpp still go through
         // project::new_project's validate_lang, so the existing macOS-only
         // rule still applies.
@@ -503,12 +482,12 @@ fn main() {
             let name = remaining.first().map(|s| s.as_str()).unwrap_or("");
             project::new_project(name, &[lang.to_string()]);
             let (template, lib_type) = if let Some(t) = template {
-                templates::validate_template(&t);
+                let t = templates::validate_template(&t).to_string();
                 let lib_type = lib_type.unwrap_or_else(|| "static".to_string());
                 templates::validate_lib_type(&lib_type);
                 (Some(t), lib_type)
             } else {
-                templates::prompt_choice()
+                templates::prompt_template()
             };
             if let Some(t) = template {
                 templates::scaffold(&t, &project::current_project_name(), &lib_type, lang);
@@ -527,10 +506,8 @@ fn main() {
             }
             let name = &remaining[0];
             let extra = &remaining[1..];
-            if let Some(t) = &template {
-                templates::rust::validate_template(t);
-            }
-            let picked = template.or_else(|| if extra.is_empty() { templates::rust::prompt_choice() } else { None });
+            let template = template.map(|t| templates::validate_template(&t).to_string());
+            let picked = template.or_else(|| if extra.is_empty() { templates::rust::prompt_template() } else { None });
             match picked {
                 Some(t) => templates::rust::scaffold(name, &t),
                 None => {
@@ -642,9 +619,7 @@ fn main() {
             let (lang, remaining) = split_value_flag(args, "--lang");
             let (template, remaining) = split_value_flag(&remaining, "--template");
             let (lib_type, remaining) = split_value_flag(&remaining, "--lib-type");
-            if let Some(t) = &template {
-                templates::validate_template(t);
-            }
+            let template = template.map(|t| templates::validate_template(&t).to_string());
             let lib_type = lib_type.unwrap_or_else(|| "static".to_string());
             templates::validate_lib_type(&lib_type);
             let name = remaining.first().map(|s| s.as_str()).unwrap_or("");
@@ -664,15 +639,15 @@ fn main() {
             match template {
                 // Full template into the current project, by name — the
                 // "create a library named X" path: 'cforge generate mylib
-                // --template lib' reuses the exact scaffolding 'cforge new
-                // --template lib' does, just against a project that already
+                // --template library' reuses the exact scaffolding 'cforge new
+                // --template library' does, just against a project that already
                 // exists instead of a fresh one.
                 Some(t) => templates::scaffold(&t, name, &lib_type, &lang),
                 // Default: a single empty source file, as before.
                 None => project::generate(name, &lang),
             }
         }
-        "format" => codetools::format(args),
+        "fmt" | "format" => codetools::format(args),
         "lint" => codetools::lint(args),
         "compdb" => codetools::compdb(),
         "self-update" => selfmgmt::update_self(),
@@ -744,6 +719,7 @@ fn config_show() {
     println!("  obj_c:     {}", cfg.src_dir("obj_c"));
     println!("  obj_cpp:   {}", cfg.src_dir("obj_cpp"));
     println!("  headers:   {}", cfg.paths.headers);
+    println!("  tests:     {}", cfg.paths.tests);
     println!("  build:     {}", cfg.paths.build);
 }
 
@@ -755,9 +731,10 @@ fn config_set(key: &str, path: &str) {
         "obj_c_src" => cfg.paths.obj_c_src = path.to_string(),
         "obj_cpp_src" => cfg.paths.obj_cpp_src = path.to_string(),
         "headers" => cfg.paths.headers = path.to_string(),
+        "tests" => cfg.paths.tests = path.to_string(),
         "build" => cfg.paths.build = path.to_string(),
         other => usage_error(&format!(
-            "unknown config key '{other}' (expected c_src|cpp_src|obj_c_src|obj_cpp_src|headers|build)"
+            "unknown config key '{other}' (expected c_src|cpp_src|obj_c_src|obj_cpp_src|headers|tests|build)"
         )),
     }
     cfg.save();

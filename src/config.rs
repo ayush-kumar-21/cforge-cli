@@ -27,6 +27,8 @@ pub struct Paths {
     pub obj_cpp_src: String,
     #[serde(default = "default_headers")]
     pub headers: String,
+    #[serde(default = "default_tests")]
+    pub tests: String,
     #[serde(default = "default_build")]
     pub build: String,
 }
@@ -46,6 +48,9 @@ fn default_obj_cpp_src() -> String {
 fn default_headers() -> String {
     "include".to_string()
 }
+fn default_tests() -> String {
+    "tests".to_string()
+}
 fn default_build() -> String {
     "build".to_string()
 }
@@ -57,6 +62,7 @@ fn default_paths() -> Paths {
         obj_c_src: default_obj_c_src(),
         obj_cpp_src: default_obj_cpp_src(),
         headers: default_headers(),
+        tests: default_tests(),
         build: default_build(),
     }
 }
@@ -108,6 +114,11 @@ impl Config {
         &self.paths.build
     }
 
+    /// Where `mode`'s CMake cache and build output live.
+    pub fn mode_dir(&self, mode: crate::flags::Profile) -> std::path::PathBuf {
+        Path::new(self.build_dir()).join(mode.dir_name())
+    }
+
     /// Get the source directory for a language.
     pub fn src_dir(&self, lang: &str) -> &str {
         match lang {
@@ -129,10 +140,12 @@ impl Default for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flags::Profile;
 
     #[test]
     fn default_config_has_standard_paths() {
         let cfg = Config::default();
+        assert_eq!(cfg.paths.tests, "tests");
         assert_eq!(cfg.src_dir("c"), "src");
         assert_eq!(cfg.src_dir("cpp"), "src");
         assert_eq!(cfg.src_dir("obj_c"), "src");
@@ -145,6 +158,13 @@ mod tests {
         assert_eq!(cfg.build_dir(), "build");
         cfg.paths.build = "out".to_string();
         assert_eq!(cfg.build_dir(), "out");
+    }
+
+    #[test]
+    fn each_mode_gets_its_own_folder() {
+        let cfg = Config::default();
+        assert_eq!(cfg.mode_dir(Profile::Release), Path::new("build").join("release"));
+        assert_eq!(cfg.mode_dir(Profile::Debug), Path::new("build").join("debug"));
     }
 
     #[test]

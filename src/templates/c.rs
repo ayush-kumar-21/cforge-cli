@@ -1,6 +1,6 @@
 //! C templates: plain C99 (structs + function pointers instead of
 //! classes, printf/stdio instead of iostream) — see `templates/mod.rs`.
-use super::scaffold_files;
+use super::{public_header_dir, scaffold_files, test_dir};
 use crate::config::Config;
 use std::path::Path;
 
@@ -74,7 +74,7 @@ fn scaffold_cli(cfg: &Config, project_name: &str) {
     let dir = Path::new(cfg.src_dir("c")).join(project_name);
     scaffold_files(&dir, &[("main.c", CLI_MAIN), ("commands.h", CLI_COMMANDS_H), ("commands.c", CLI_COMMANDS_C)]);
     crate::platform::status(&format!(
-        "Scaffolded 'cli' template into {}/ — build with 'cforge build', run with 'cforge run {project_name}'.",
+        "Scaffolded 'console-app' template into {}/ — build with 'cforge build', run with 'cforge run {project_name}'.",
         dir.display()
     ));
 }
@@ -84,7 +84,7 @@ fn scaffold_cli(cfg: &Config, project_name: &str) {
 /// under C/<name>/, with a `.cforge_lib` marker file that cmake.rs's
 /// `add_lang_apps` reads to `add_library` instead of `add_executable`.
 fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let header = format!(
         "#pragma once\n\n\
          // Public API for the {project_name} library.\n\
@@ -95,7 +95,7 @@ fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
 
     let dir = Path::new(cfg.src_dir("c")).join(project_name);
     let source = format!(
-        "#include \"{project_name}.h\"\n\n\
+        "#include \"{project_name}/{project_name}.h\"\n\n\
          int {project_name}_add(int a, int b) {{ return a + b; }}\n\
          int {project_name}_mul(int a, int b) {{ return a * b; }}\n"
     );
@@ -112,11 +112,11 @@ fn scaffold_lib(cfg: &Config, project_name: &str, lib_type: &str) {
 /// the classic single-header C library idiom (stb-style) — plus a small
 /// example app under C/<name>_example/ that includes and uses it.
 fn scaffold_header_lib(cfg: &Config, project_name: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let header = format!(
         "#pragma once\n\n\
          // {project_name} — header-only library. Everything lives here;\n\
-         // there's nothing to link, just #include \"{project_name}.h\".\n\
+         // there's nothing to link, just #include \"{project_name}/{project_name}.h\".\n\
          static inline int {project_name}_add(int a, int b) {{ return a + b; }}\n\
          static inline int {project_name}_mul(int a, int b) {{ return a * b; }}\n"
     );
@@ -124,7 +124,7 @@ fn scaffold_header_lib(cfg: &Config, project_name: &str) {
 
     let example_dir = Path::new(cfg.src_dir("c")).join(format!("{project_name}_example"));
     let example = format!(
-        "#include \"{project_name}.h\"\n\
+        "#include \"{project_name}/{project_name}.h\"\n\
          #include <stdio.h>\n\n\
          int main(void) {{\n\
          \x20\x20\x20\x20printf(\"{project_name}_add(2, 3) = %d\\n\", {project_name}_add(2, 3));\n\
@@ -147,7 +147,7 @@ fn scaffold_header_lib(cfg: &Config, project_name: &str) {
 /// a `static inline` header so both the app and the test executable can
 /// use it without a library target/target_link_libraries in between.
 fn scaffold_test(cfg: &Config, project_name: &str) {
-    let header_dir = Path::new(&cfg.paths.headers);
+    let header_dir = &public_header_dir(cfg, project_name);
     let calc_header = format!(
         "#pragma once\n\n\
          // Small header-only calculator, exercised by both {project_name}\n\
@@ -159,7 +159,7 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
 
     let app_dir = Path::new(cfg.src_dir("c")).join(project_name);
     let main_c = format!(
-        "#include \"{project_name}_calc.h\"\n\
+        "#include \"{project_name}/{project_name}_calc.h\"\n\
          #include <stdio.h>\n\n\
          int main(void) {{\n\
          \x20\x20\x20\x20printf(\"2 + 3 = %d\\n\", {project_name}_add(2, 3));\n\
@@ -168,9 +168,11 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
     );
     scaffold_files(&app_dir, &[("main.c", &main_c)]);
 
-    let test_dir = Path::new(cfg.src_dir("c")).join(format!("{project_name}_test"));
+    let test_dir = test_dir(cfg, "c", project_name);
     let test_main = format!(
-        "#include \"{project_name}_calc.h\"\n\
+        "#include \"{project_name}/{project_name}_calc.h\"\n\
+         // Release builds define NDEBUG, which would turn every assert off.\n\
+         #undef NDEBUG\n\
          #include <assert.h>\n\
          #include <stdio.h>\n\n\
          int main(void) {{\n\
@@ -183,7 +185,7 @@ fn scaffold_test(cfg: &Config, project_name: &str) {
     scaffold_files(&test_dir, &[("test_main.c", &test_main)]);
 
     crate::platform::status(&format!(
-        "Scaffolded 'test' template: app at {}/, tests at {}/ — run with 'cforge test' (or 'cforge run {project_name}_test' directly).",
+        "Scaffolded 'tested-app' template: app at {}/, tests at {}/ — run with 'cforge test' (or 'cforge run {project_name}_test' directly).",
         app_dir.display(),
         test_dir.display()
     ));
@@ -292,18 +294,18 @@ fn scaffold_server(cfg: &Config, project_name: &str) {
     let server_c = format!("#include <string.h>\n{SERVER_C}");
     scaffold_files(&dir, &[("main.c", main_c), ("server.h", SERVER_H), ("server.c", &server_c)]);
     crate::platform::status(&format!(
-        "Scaffolded 'server' template (TCP echo server) into {}/ — build with 'cforge build', run with 'cforge run {project_name} -- 8080'.",
+        "Scaffolded 'network-service' template (TCP echo server) into {}/ — build with 'cforge build', run with 'cforge run {project_name} -- 8080'.",
         dir.display()
     ));
 }
 
 pub fn scaffold(cfg: &Config, template: &str, project_name: &str, lib_type: &str) {
     match template {
-        "cli" => scaffold_cli(cfg, project_name),
-        "lib" => scaffold_lib(cfg, project_name, lib_type),
-        "header-lib" => scaffold_header_lib(cfg, project_name),
-        "test" => scaffold_test(cfg, project_name),
-        "server" => scaffold_server(cfg, project_name),
+        "console-app" => scaffold_cli(cfg, project_name),
+        "library" => scaffold_lib(cfg, project_name, lib_type),
+        "header-only-library" => scaffold_header_lib(cfg, project_name),
+        "tested-app" => scaffold_test(cfg, project_name),
+        "network-service" => scaffold_server(cfg, project_name),
         _ => unreachable!("validate_template already rejected anything else"),
     }
 }

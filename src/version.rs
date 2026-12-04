@@ -16,10 +16,10 @@ fn print_cmake_line() {
 
 fn print_compiler_line() {
     let compiler = c_compiler();
-    let version = run_capture(compiler, &["--version"])
+    let version = crate::platform::compiler_version(&compiler)
         .map(|out| first_line(&out).to_string())
         .unwrap_or_else(|| "not found".to_string());
-    let path = command_path(compiler).map(|p| p.display().to_string()).unwrap_or_default();
+    let path = command_path(&compiler).map(|p| p.display().to_string()).unwrap_or_default();
     println!("{compiler:<11}{version:<10} {path}");
 }
 

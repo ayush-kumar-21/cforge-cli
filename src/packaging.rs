@@ -7,12 +7,15 @@ const PACKAGE_FORMATS: &[(&str, &str)] =
     &[("tgz", "TGZ"), ("zip", "ZIP"), ("dmg", "DragNDrop"), ("deb", "DEB"), ("rpm", "RPM")];
 
 fn build_dir() -> PathBuf {
-    PathBuf::from(Config::load().build_dir())
+    Config::load().mode_dir(crate::flags::get().mode())
 }
 
 fn require_build_dir() {
     if !build_dir().join("CMakeCache.txt").exists() {
-        eprintln!("Error: no configured build; run 'cforge build' first.");
+        eprintln!(
+            "Error: no configured build in {}/ — run 'cforge build' first, with the same --release/--profile.",
+            build_dir().display()
+        );
         std::process::exit(1);
     }
 }

@@ -6,7 +6,7 @@ Create a project, build it, run it — three commands, no `CMakeLists.txt` to
 write, no CMake flags to memorize:
 
 ```sh
-cforge new-cpp-app myapp --template cli
+cforge new myapp --lang cpp --template console-app
 cd myapp
 cforge build
 cforge run myapp
@@ -111,19 +111,18 @@ menu. A project is always one language; the menu is single-select.
 
 ? Select a starter template ›
   none — bare project, no starter files
-❯ cli
-  lib
-  header-lib
-  test
-  server
+❯ console-app
+  library
+  header-only-library
+  tested-app
+  network-service
 ```
 
-Prefer to skip the prompts? Name the language directly — `new-cpp-app`,
-`new-c-app`, `new-objc-app`, `new-objcpp-app` — and only the template menu
-shows:
+Prefer to skip the prompts? Name what you want, and only what you leave out
+is asked for:
 
 ```sh
-cforge new-cpp-app myapp --template cli
+cforge new myapp --lang cpp --template console-app
 cd myapp
 ```
 
@@ -157,8 +156,8 @@ That is the whole loop: **edit source, `cforge build`, `cforge run`.**
 
 ### Starting from an empty project instead
 
-If you would rather write everything yourself, skip the picker by naming the
-language explicitly — `--lang` always means "no prompts, no starter code":
+If you would rather write everything yourself, name the language and choose
+`none` in the template menu:
 
 ```sh
 cforge new myapp --lang c     # single-language C project
@@ -166,9 +165,8 @@ cforge new myapp --lang cpp   # or C++
 cd myapp
 ```
 
-(In a script or CI — anywhere without a terminal to prompt on — bare
-`cforge new myapp` already behaves this way, defaulting to a single C
-project with no template.)
+(In a script or CI — anywhere without a terminal to prompt on — there is no
+menu: you get a bare project, in C unless `--lang` says otherwise.)
 
 You get a `CMakeLists.txt` plus a `src/` directory — every language defaults
 to the same one, since a project is a single language — and `include/` for
@@ -201,16 +199,33 @@ project file in full.
 | `cforge build [target]` | Build everything, or just one target |
 | `cforge run <target> [-- args]` | Build and run a target |
 | `cforge test [filter]` | Build and run tests through CTest |
-| `cforge clean [--all]` | Remove build artifacts (`--all` also wipes the CMake cache) |
-| `cforge generate <name>` | Add a file, or `--template lib` for a library, to the project |
+| `cforge clean [--all]` | Clean the current mode's outputs (`--all` deletes the whole build folder) |
+| `cforge generate <name>` | Add a file, or `--template library` for a library, to the project |
 | `cforge add <library>` | Install and link a library |
 | `cforge info` | Show the project's languages, standards, and libraries |
 | `cforge doctor` | Diagnose your compiler and toolchain setup |
-| `cforge format` / `cforge lint` | Run clang-format / clang-tidy |
+| `cforge fmt` / `cforge lint` | Run clang-format / clang-tidy |
 | `cforge install` / `cforge package` | CMake install step / CPack packaging |
 
-Useful global options: `--profile debug|release|relwithdebinfo`, `--jobs <n>`,
+Builds are **debug** by default; add `--release` for an optimized build. Each
+mode has its own folder (`build/debug`, `build/release`), so pass the same flag
+to `test`, `install`, and `package`.
+
+Other useful global options: `--jobs <n>` (default: all CPU cores),
 `--verbose`, `--quiet`, `--dry-run`.
+
+### Project layout
+
+```
+myapp/
+├── src/myapp/            app or library code
+├── include/myapp/        public headers  (#include "myapp/<file>.h")
+├── tests/myapp_test/     tests (created by the tested-app template)
+└── build/debug/          build output; release builds go to build/release/
+```
+
+New projects compile with warnings on (`-Wall -Wextra -Wpedantic`, or `/W4`
+with MSVC). Warnings don't stop the build.
 
 ---
 
@@ -222,27 +237,31 @@ different file extension.
 
 | Template | What you get |
 |---|---|
-| `cli` | A small command-dispatcher app with `greet` and `version` subcommands |
-| `lib` | A compiled library — `--lib-type static` (default) or `shared` |
-| `header-lib` | A header-only library, no separate build step to link |
-| `test` | An app plus a test executable wired into `cforge test` |
-| `server` | A minimal TCP echo server |
-
-Pick one by language-specific command:
+| `console-app` | A small command-dispatcher app with `greet` and `version` subcommands |
+| `library` | A compiled library — `--lib-type static` (default) or `shared` |
+| `header-only-library` | A header-only library, no separate build step to link |
+| `tested-app` | An app plus a test program under `tests/`, run by `cforge test` |
+| `network-service` | A minimal TCP echo server |
 
 ```sh
-cforge new-c-app myapp                    # arrow-key menu of templates
-cforge new-cpp-app myapp --template cli   # or name one directly
-cforge new-objc-app myapp                 # macOS only
-cforge new-objcpp-app myapp
-cforge new-rust-app myapp                 # hands off to cargo new
+cforge new myapp --lang c                  # arrow-key menu of templates
+cforge new myapp --lang cpp --template console-app
+cforge new mylib --lang cpp --template library --lib-type shared
+cforge new-rust-app myapp                  # hands off to cargo new
 ```
 
-Or set the language explicitly, if you prefer one command:
+Older names still work, so existing scripts don't need changes:
 
-```sh
-cforge new myapp --lang cpp --template lib --lib-type shared
-```
+| Preferred | Also accepted |
+|---|---|
+| `console-app` | `cli` |
+| `library` | `lib` |
+| `header-only-library` | `header-lib` |
+| `tested-app` | `test` |
+| `network-service` | `server` |
+| `new <name> --lang <lang>` | `new-c-app`, `new-cpp-app`, `new-objc-app`, `new-objcpp-app` |
+| `fmt` | `format` |
+| `--release` | `--profile release` |
 
 ---
 
@@ -262,7 +281,7 @@ templates from the table above, reused against the current project instead
 of a fresh one:
 
 ```sh
-cforge generate mylib --template lib
+cforge generate mylib --template library
 ```
 
 `--lang` is optional on both forms: when the project has exactly one
@@ -335,12 +354,14 @@ longer troubleshooting table.
 
 ## Platform notes
 
-- **Windows uses LLVM `clang`/`clang++`**, installed automatically via `winget`
-  along with `ninja` as the build backend, rather than MSVC. This avoids
-  requiring a multi-gigabyte Visual Studio install just to compile.
+- **Compilers:** Clang on macOS, GCC on Linux and Windows, falling back to the
+  other if it's missing. Set `CC`/`CXX`, or use `cforge toolchain use`, to pick
+  another. On a Windows machine with no compiler, cforge installs GCC (WinLibs)
+  through `winget` (LLVM if that fails), with `ninja` as the build backend.
+  MSVC and a multi-gigabyte Visual Studio install aren't needed.
 - **Objective-C is macOS-only.** cforge never asks CMake for an Objective-C
   compiler off macOS, so plain C/C++ projects configure cleanly everywhere,
-  and `cforge new-objc-app` fails immediately with a clear message rather
+  and `cforge new --lang obj_c` fails immediately with a clear message rather
   than producing a project that cannot build.
 - **Everything else installs itself.** A package manager, a C/C++ compiler,
   CMake, Ninja on Windows — cforge sets these up the first time a command needs

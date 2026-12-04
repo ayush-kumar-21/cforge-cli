@@ -1,7 +1,7 @@
 //! `cforge format`/`lint`/`compdb`: thin wrappers around clang-format,
-//! clang-tidy, and `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`.
+//! clang-tidy, and the same CMake setup `build` uses.
 use crate::config::Config;
-use crate::platform::{self, command_exists, ensure_cmake, install_pkg};
+use crate::platform::{self, command_exists, install_pkg};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,37 +16,30 @@ fn default_roots() -> Vec<PathBuf> {
     ["c", "cpp", "obj_c", "obj_cpp"]
         .iter()
         .map(|l| PathBuf::from(cfg.src_dir(l)))
-        .chain(std::iter::once(PathBuf::from(&cfg.paths.headers)))
+        .chain([PathBuf::from(&cfg.paths.headers), PathBuf::from(&cfg.paths.tests)])
         .collect()
 }
 
 /// Recursive: app-style targets keep their sources in a subdirectory of
-/// the language dir (`CPP/mygame/*.cpp`, see cmake.rs's `add_lang_apps`),
-/// and a single-level `read_dir` skipped every one of them — `cforge
-/// format` quietly formatted only the standalone single-file targets.
-fn collect_into(root: &Path, files: &mut Vec<PathBuf>) {
-    if root.is_file() {
-        files.push(root.to_path_buf());
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_into(&path, files);
-        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| SOURCE_EXTS.contains(&e)) {
-            files.push(path);
-        }
-    }
-}
-
+/// the language dir (`src/mygame/*.cpp`, see cmake.rs's `add_lang_apps`).
 fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> =
         if paths.is_empty() { default_roots() } else { paths.iter().map(PathBuf::from).collect() };
 
     let mut files = Vec::new();
+    let mut visited = Default::default();
     for root in &roots {
-        collect_into(root, &mut files);
+        if root.is_file() {
+            files.push(root.clone());
+            continue;
+        }
+        let mut found = Vec::new();
+        crate::build::walk_files(root, &|_| true, &mut visited, &mut found);
+        files.extend(
+            found
+                .into_iter()
+                .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| SOURCE_EXTS.contains(&e))),
+        );
     }
     files.sort();
     files.dedup();
@@ -54,15 +47,8 @@ fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
 }
 
 pub fn compdb() {
-    ensure_cmake();
-    let build_dir = &std::path::PathBuf::from(Config::load().build_dir());
-    platform::create_dir_all(build_dir).ok();
-    platform::run_or_die_in(
-        build_dir,
-        "cmake",
-        &["..", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
-        "cmake configure failed",
-    );
+    let build_dir = &Config::load().mode_dir(crate::flags::get().mode());
+    crate::build::configure(build_dir);
     if crate::flags::get().dry_run {
         return;
     }

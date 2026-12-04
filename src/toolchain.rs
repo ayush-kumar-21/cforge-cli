@@ -9,7 +9,6 @@ use crate::color;
 use crate::platform::{self, command_exists, ensure_pkg_manager, install_pkg, os, run_or_die, Os, PkgManager};
 use crate::project::validate_lang;
 use std::fs;
-use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 const TOOLCHAIN_FILE: &str = "toolchain.txt";
@@ -25,10 +24,34 @@ fn write_toolchain_file(entries: &[(String, String)]) {
     platform::write_file(Path::new(TOOLCHAIN_FILE), &content);
 }
 
-/// Looks up the compiler override `build::configure` should pass to cmake
-/// for a given cforge language ("c"/"cpp"), or `None` for platform default.
+/// A pin may be a name looked up on PATH, or an absolute path outside the
+/// project. Either way it is one program: with spaces it must be an existing
+/// file, because anything else gets split into a command plus arguments. toolchain.txt ships with the project and cforge *runs* what it
+/// names (even for `doctor`), so a relative path or one inside the project
+/// would let a checkout choose its own program.
+fn is_safe_pin(pin: &str, project: &Path) -> bool {
+    let path = Path::new(pin);
+    if pin.contains(char::is_whitespace) && !(path.is_absolute() && path.is_file()) {
+        return false;
+    }
+    if !pin.contains(['/', '\\']) {
+        return true;
+    }
+    let resolve = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    path.is_absolute() && !path.starts_with(project) && !resolve(path).starts_with(resolve(project))
+}
+
+/// The compiler pinned for a cforge language ("c"/"cpp"), or `None` for the
+/// platform default.
 pub fn compiler_for(lang: &str) -> Option<String> {
-    read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)
+    let pin = read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)?;
+    let project = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    if !is_safe_pin(&pin, &project) {
+        eprintln!("Error: {TOOLCHAIN_FILE} pins {lang} to '{pin}', which isn't allowed: it has arguments, is a relative path, or is inside this project.");
+        eprintln!("  Use a compiler name or a path outside the project, or run 'cforge toolchain default'.");
+        std::process::exit(1);
+    }
+    Some(pin)
 }
 
 pub fn list() {
@@ -55,82 +78,15 @@ pub fn list() {
     }
 }
 
-/// Ensures this project has a compiler chosen, installing one first if the
-/// machine has none.
-///
-/// The three cases a fresh user hits:
-///
-/// * No compiler at all: `ensure_compiler` installs one, nothing to pick.
-/// * Exactly one: use it, and don't write toolchain.txt at all — an
-///   unpinned project keeps following the system default, which is the
-///   friendlier behaviour if they later switch compilers.
-/// * More than one: ask, and pin the answer to toolchain.txt so it's
-///   asked exactly once per project.
-///
-/// Idempotent: returns immediately once toolchain.txt names a compiler, so
-/// this is safe to call on every build.
+/// Installs a compiler if the machine has none. Which one gets used is
+/// decided by `platform::c_compiler`, without asking; `toolchain use` pins a
+/// different one. Safe to call on every build.
 pub fn ensure_compiler_selected() {
-    // Unconditionally first: a project can be pinned to a compiler on a
-    // machine that has none (fresh clone of someone else's repo), and that
-    // still needs the install. Cheap when one is already present.
+    // Even for a pinned project: a fresh clone can name a compiler on a
+    // machine that has none. Cheap when one is already present.
     platform::ensure_compiler();
-    if compiler_for("c").is_some() || compiler_for("cpp").is_some() {
-        return;
-    }
-
-    let found = platform::detect_compilers();
-    if found.len() < 2 {
-        return;
-    }
-
-    // Never block for input where nothing can answer: CI, a piped stdin, or
-    // --quiet (which is a request for no chatter, not a hidden prompt).
-    // --dry-run additionally must not write toolchain.txt.
-    let flags = crate::flags::get();
-    let interactive = std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run;
-    if !interactive {
-        platform::status(&format!(
-            "Multiple compilers detected; using {} (run 'cforge toolchain use c <compiler>' to change).",
-            found[0].version
-        ));
-        return;
-    }
-
-    println!("Multiple C/C++ compilers found on this system:");
-    for (i, c) in found.iter().enumerate() {
-        println!("  {}) {}", i + 1, c.version);
-    }
-    let choice = prompt_index(found.len());
-    let picked = &found[choice];
-
-    write_toolchain_file(&[("c".to_string(), picked.c.clone()), ("cpp".to_string(), picked.cxx.clone())]);
-    platform::status(&format!(
-        "Using {} for this project ({} / {}). Change it any time with 'cforge toolchain use'.",
-        picked.version, picked.c, picked.cxx
-    ));
-}
-
-/// Reads a 1-based menu choice, re-asking until it's in range. EOF (^D, or
-/// stdin closing mid-prompt) falls back to the first entry rather than
-/// looping forever on a stream that will never produce input again.
-fn prompt_index(len: usize) -> usize {
-    loop {
-        print!("Select a compiler for this project [1-{len}] (default 1): ");
-        let _ = std::io::stdout().flush();
-
-        let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
-            Ok(0) | Err(_) => return 0,
-            Ok(_) => {}
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        match trimmed.parse::<usize>() {
-            Ok(n) if n >= 1 && n <= len => return n - 1,
-            _ => eprintln!("Please enter a number between 1 and {len}."),
-        }
+    if crate::flags::get().verbose > 0 {
+        platform::status(&format!("Compiler: {} / {}", platform::c_compiler(), platform::cxx_compiler()));
     }
 }
 
@@ -204,6 +160,10 @@ pub fn resolve_binary(lang: &str, family: &str) -> String {
         ("c", "gcc") => platform::resolve_real_gnu_compiler("gcc").unwrap_or_else(|| "gcc".to_string()),
         ("cpp", "gcc") => platform::resolve_real_gnu_compiler("g++").unwrap_or_else(|| "g++".to_string()),
         ("cpp", "clang") => "clang++".to_string(),
+        // Family names `toolchain use` documents that aren't program names.
+        ("c", "apple-clang") => "clang".to_string(),
+        ("cpp", "apple-clang") => "clang++".to_string(),
+        (_, "msvc") => "cl".to_string(),
         ("c", "mingw") => "gcc".to_string(),
         ("cpp", "mingw") => "g++".to_string(),
         (_, other) => other.to_string(),
@@ -289,6 +249,38 @@ mod tests {
             assert_eq!(compiler_for("c"), Some("gcc".to_string()));
             assert_eq!(compiler_for("cpp"), None);
         });
+    }
+
+    /// toolchain.txt comes with the project, and even `doctor` runs the
+    /// compiler it names, so it must not point at a program in the project.
+    #[test]
+    fn pins_cannot_point_at_a_program_inside_the_project() {
+        let project = std::env::temp_dir();
+        let inside = project.join("evil").display().to_string();
+        for bad in ["./evil", "tools/cc", "..\\evil.exe", inside.as_str()] {
+            assert!(!is_safe_pin(bad, &project), "{bad} was accepted");
+        }
+        let outside = if cfg!(windows) { "C:\\LLVM\\bin\\clang.exe" } else { "/usr/bin/clang" };
+        for good in ["gcc", "clang", "gcc-14", "apple-clang", outside] {
+            assert!(is_safe_pin(good, &project), "{good} was rejected");
+        }
+    }
+
+    /// $CC may be a command line, so settings get split at spaces. A pin comes
+    /// from the project and must never be able to add arguments that way.
+    #[test]
+    fn pins_cannot_smuggle_arguments() {
+        let project = std::env::temp_dir().join("some_project");
+        for bad in ["sh -c reboot", "python3\t-cprint(1)", "/bin/sh -c reboot", "env sh"] {
+            assert!(!is_safe_pin(bad, &project), "'{bad}' was accepted");
+        }
+        // A real program whose path contains a space is still one program.
+        let dir = std::env::temp_dir().join(format!("cforge test space {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let spaced = dir.join("my clang");
+        fs::write(&spaced, "").unwrap();
+        assert!(is_safe_pin(&spaced.display().to_string(), &project));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -28,34 +28,40 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// The C/C++ compiler binaries cforge builds against. macOS/Linux use the
-/// portable `cc`/`c++` aliases. Native Windows has no such alias by
-/// default; this respects an already-installed MinGW-w64/MSYS2 gcc/g++ if
-/// one is on PATH (the toolchain a user coming from `pacman` expects), and
-/// only falls back to LLVM's clang/clang++ (which `ensure_compiler`
-/// installs via winget) when neither is present.
-pub fn c_compiler() -> &'static str {
-    if os() == Os::Windows {
-        if command_exists("gcc") {
-            "gcc"
-        } else {
-            "clang"
-        }
-    } else {
-        "cc"
+/// The compiler to use out of what's available. `env` is $CC/$CXX and wins
+/// when set. Otherwise each platform gets its native default: Clang on macOS,
+/// GCC everywhere else, each falling back to the other and then `fallback`.
+/// `lookup` maps a family ("gcc"/"clang") to the real binary, if installed.
+pub fn pick_compiler(os: Os, env: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>, fallback: &str) -> String {
+    if let Some(chosen) = env.filter(|v| !v.is_empty()) {
+        return chosen.to_string();
     }
+    let order = if os == Os::Macos { ["clang", "gcc"] } else { ["gcc", "clang"] };
+    order.iter().find_map(|family| lookup(family)).unwrap_or_else(|| fallback.to_string())
 }
 
-pub fn cxx_compiler() -> &'static str {
-    if os() == Os::Windows {
-        if command_exists("g++") {
-            "g++"
-        } else {
-            "clang++"
-        }
-    } else {
-        "c++"
+/// The one answer to "which compiler does this project use": builds, `doctor`
+/// and `std` all ask here. A `toolchain use` pin comes first, then
+/// `pick_compiler`.
+fn selected_compiler(lang: &str, env_var: &str, gnu: &str, llvm: &str, generic: &str) -> String {
+    if let Some(family) = crate::toolchain::compiler_for(lang) {
+        return crate::toolchain::resolve_binary(lang, &family);
     }
+    let lookup = |family: &str| match family {
+        // Skips a "gcc" that is really Clang, as on macOS.
+        "gcc" => resolve_real_gnu_compiler(gnu),
+        _ => command_exists(llvm).then(|| llvm.to_string()),
+    };
+    let fallback = if os() == Os::Windows { llvm } else { generic };
+    pick_compiler(os(), std::env::var(env_var).ok().as_deref(), &lookup, fallback)
+}
+
+pub fn c_compiler() -> String {
+    selected_compiler("c", "CC", "gcc", "clang", "cc")
+}
+
+pub fn cxx_compiler() -> String {
+    selected_compiler("cpp", "CXX", "g++", "clang++", "c++")
 }
 
 /// Reimplementation of `which`/`command -v` using only std: scans PATH,
@@ -205,7 +211,7 @@ pub fn resolve_real_gnu_compiler(name: &str) -> Option<String> {
             return Some(name.to_string());
         }
     }
-    for major in (9..=16).rev() {
+    for major in (9..=20).rev() {
         let versioned = format!("{name}-{major}");
         if command_exists(&versioned) {
             return Some(versioned);
@@ -263,10 +269,46 @@ pub fn detect_compilers() -> Vec<DetectedCompiler> {
     found
 }
 
+/// Splits a compiler setting into program and leading arguments: $CC may be
+/// a command line such as "ccache clang". An existing file is taken whole, so
+/// paths with spaces survive.
+pub fn command_parts(command: &str) -> (&str, Vec<&str>) {
+    if std::path::Path::new(command).is_file() {
+        return (command, Vec::new());
+    }
+    let mut words = command.split_whitespace();
+    (words.next().unwrap_or(command), words.collect())
+}
+
+/// Whether the program a compiler setting starts with can be run.
+pub fn has_compiler(command: &str) -> bool {
+    let program = command_parts(command).0;
+    command_exists(program) || std::path::Path::new(program).is_file()
+}
+
+/// `--version` output for a compiler setting.
+pub fn compiler_version(command: &str) -> Option<String> {
+    let (program, mut args) = command_parts(command);
+    args.push("--version");
+    run_capture(program, &args)
+}
+
+/// Whether installing a compiler is unnecessary: the selected one runs, or
+/// the machine has a default one anyway (a pin like "msvc" names something
+/// that isn't on PATH, and that must never trigger an install).
+fn compiler_present() -> bool {
+    let (gnu, llvm) = ("gcc", "clang");
+    has_compiler(&c_compiler())
+        || [gnu, llvm].iter().any(|c| command_exists(c))
+        || (os() != Os::Windows && command_exists("cc"))
+}
+
 /// Probes whether `compiler -std=<flag> -x <lang> -E -` accepts an empty
 /// input without erroring, same technique the original bash version used.
 pub fn probe_std(compiler: &str, std_flag: &str, lang: &str) -> bool {
-    let child = Command::new(compiler)
+    let (program, leading) = command_parts(compiler);
+    let child = Command::new(program)
+        .args(leading)
         .args([std_flag, "-x", lang, "-E", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -431,7 +473,7 @@ pub fn wait_for_xcode_clt() {
 }
 
 pub fn ensure_compiler() {
-    if command_exists(c_compiler()) {
+    if compiler_present() {
         return;
     }
     match os() {
@@ -478,9 +520,12 @@ pub fn ensure_compiler() {
                 println!("C/C++ compiler not found; installing the MinGW-w64 toolchain via MSYS2/pacman...");
                 install_pkg("mingw-w64-x86_64-toolchain");
             } else {
-                println!("C/C++ compiler not found; installing LLVM (clang) via winget...");
+                println!("C/C++ compiler not found; installing GCC (WinLibs) via winget...");
                 ensure_pkg_manager();
-                install_pkg("LLVM.LLVM");
+                if !install_pkg_ok("BrechtSanders.WinLibs.POSIX.UCRT") {
+                    println!("GCC install failed; installing LLVM (clang) via winget instead...");
+                    install_pkg("LLVM.LLVM");
+                }
             }
             ensure_ninja();
         }
@@ -595,4 +640,38 @@ pub fn in_scratch_dir<T>(label: &str, f: impl FnOnce() -> T) -> T {
     std::env::set_current_dir(original).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     result
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn pick(os: Os, env: Option<&str>, installed: &[(&str, &str)]) -> String {
+        let lookup = |family: &str| installed.iter().find(|(f, _)| *f == family).map(|(_, bin)| bin.to_string());
+        pick_compiler(os, env, &lookup, "cc")
+    }
+
+    #[test]
+    fn each_platform_gets_its_own_default() {
+        let both = [("gcc", "gcc-16"), ("clang", "clang")];
+        assert_eq!(pick(Os::Macos, None, &both), "clang");
+        assert_eq!(pick(Os::Linux, None, &both), "gcc-16");
+        assert_eq!(pick(Os::Windows, None, &both), "gcc-16");
+    }
+
+    #[test]
+    fn falls_back_when_the_preferred_compiler_is_missing() {
+        assert_eq!(pick(Os::Linux, None, &[("clang", "clang")]), "clang");
+        assert_eq!(pick(Os::Windows, None, &[("clang", "clang")]), "clang");
+        assert_eq!(pick(Os::Linux, None, &[]), "cc");
+    }
+
+    #[test]
+    fn cc_and_cxx_variables_win_unless_empty() {
+        let both = [("gcc", "gcc"), ("clang", "clang")];
+        for os in [Os::Macos, Os::Linux, Os::Windows] {
+            assert_eq!(pick(os, Some("my-cc"), &both), "my-cc");
+        }
+        assert_eq!(pick(Os::Linux, Some(""), &both), "gcc");
+    }
 }

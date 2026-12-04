@@ -62,7 +62,8 @@ certain way, write it down — that context is the expensive part.
 ## Adding a template
 
 Templates live in `src/templates/<lang>.rs`, one module per language, and all
-five categories (`cli`, `lib`, `header-lib`, `test`, `server`) exist for each.
+five categories (`console-app`, `library`, `header-only-library`, `tested-app`,
+`network-service`) exist for each.
 A template should be idiomatic for its language, not a translation of the C++
 one. Add the matching case to `tests/scaffold_and_build.rs` — a template that
 is not built by a test is a template that will quietly stop compiling.
