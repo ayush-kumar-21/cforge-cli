@@ -45,9 +45,18 @@ pub fn migrate(dir: &Path) -> Result<Migrated, String> {
     }
     let old: toml::Table =
         fs::read_to_string(dir.join(".cforge.toml")).ok().and_then(|t| t.parse().ok()).unwrap_or_default();
-    let old_path = |key: &str, default: &str| {
-        old.get("paths").and_then(|p| p.get(key)).and_then(|v| v.as_str()).unwrap_or(default).to_string()
+    // Checked as soon as it is read: the folder is walked before the manifest is.
+    let old_path = |key: &str, default: &str| -> Result<String, String> {
+        let v = old.get("paths").and_then(|p| p.get(key)).and_then(|v| v.as_str()).unwrap_or(default);
+        if manifest::is_plain_folder(v) {
+            Ok(v.to_string())
+        } else {
+            Err(format!(".cforge.toml: {key} = '{v}' must be a folder inside the project"))
+        }
     };
+    let (c_src, cpp_src) = (old_path("c_src", "src")?, old_path("cpp_src", "src")?);
+    let (headers, tests, build) =
+        (old_path("headers", "include")?, old_path("tests", "tests")?, old_path("build", "build")?);
 
     let langs = lines(dir, "langs.txt");
     if let Some(l) = langs.iter().find(|l| l.starts_with("obj")) {
@@ -63,8 +72,8 @@ pub fn migrate(dir: &Path) -> Result<Migrated, String> {
         Some("c") => Lang::C,
         Some("cpp") => Lang::Cpp,
         Some(other) => return Err(format!("langs.txt names an unknown language '{other}'")),
-        None => crate::project::detect_language(dir, &old_path("cpp_src", "src"))
-            .or_else(|| crate::project::detect_language(dir, &old_path("c_src", "src")))
+        None => crate::project::detect_language(dir, &cpp_src)
+            .or_else(|| crate::project::detect_language(dir, &c_src))
             .ok_or("cannot tell the language: put 'c' or 'cpp' in langs.txt and run migrate again")?,
     };
 
@@ -80,10 +89,10 @@ pub fn migrate(dir: &Path) -> Result<Migrated, String> {
             m.project.standard = best.to_string();
         }
     }
-    m.paths.src = old_path(if lang == Lang::C { "c_src" } else { "cpp_src" }, "src");
-    m.paths.include = old_path("headers", "include");
-    m.paths.tests = old_path("tests", "tests");
-    m.paths.build = old_path("build", "build");
+    m.paths.src = if lang == Lang::C { c_src } else { cpp_src };
+    m.paths.include = headers;
+    m.paths.tests = tests;
+    m.paths.build = build;
     for lib in lines(dir, "libs.txt") {
         let mut dep = toml::Table::new();
         dep.insert("system".into(), toml::Value::Boolean(true));
@@ -237,5 +246,14 @@ mod tests {
         assert_eq!(manifest::load(&d).unwrap().project.language, Lang::C);
         let d = old_project("undetectable", &[]);
         assert!(migrate(&d).err().unwrap().contains("langs.txt"));
+    }
+
+    #[test]
+    fn folders_from_the_old_config_are_checked_before_they_are_read() {
+        // No langs.txt, so migrate would look in cpp_src to find the language.
+        let d = old_project("evilpath", &[(".cforge.toml", "[paths]\ncpp_src = \"../../etc\"\n")]);
+        let e = migrate(&d).err().unwrap();
+        assert!(e.contains("cpp_src") && e.contains("inside the project"), "{e}");
+        assert!(!d.join("cforge.toml").exists());
     }
 }

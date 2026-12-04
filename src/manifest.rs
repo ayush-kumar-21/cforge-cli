@@ -116,6 +116,14 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
     Ok(m)
 }
 
+/// A folder setting is one relative path of plain names: not empty, no "..",
+/// no root or drive, no leading '-' (it would read as a compiler option), no
+/// control characters.
+pub fn is_plain_folder(value: &str) -> bool {
+    let plain = Path::new(value).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    !value.is_empty() && !value.starts_with('-') && plain && !value.chars().any(char::is_control)
+}
+
 /// The project name and folders end up in file paths and compiler arguments,
 /// and the file ships with the project, so a checkout must not be able to
 /// point them outside the project or turn them into compiler options.
@@ -132,10 +140,7 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
     for (key, value) in
         [("src", &m.paths.src), ("include", &m.paths.include), ("tests", &m.paths.tests), ("build", &m.paths.build)]
     {
-        let p = Path::new(value);
-        // Plain folder names only: no "..", ".", root or drive prefix.
-        let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if value.is_empty() || value.starts_with('-') || !plain || value.chars().any(char::is_control) {
+        if !is_plain_folder(value) {
             return Err(format!("paths.{key} = '{value}' must be a folder inside the project"));
         }
     }
