@@ -25,6 +25,18 @@
 - A build with a complete cache and a matching lock uses no network.
 - Rust 2021; `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, and the ignored end-to-end tests stay green. macOS verified locally; Linux and Windows via CI.
 
+## Security bar (as strict as uv's)
+
+Beyond the constraints above, these hold and each has a test:
+- Hashes are mandatory and checked on every use; there is no "skip verification" or "allow insecure" option anywhere.
+- A dependency URL must not contain credentials (`user:pass@`); such a URL is refused, so secrets can never reach `cforge.toml`, `cforge.lock`, logs or errors. Error messages and `tree` print URLs without query strings.
+- cforge never runs anything a dependency ships: no build scripts, no configure steps, no hooks. It only runs the compiler (and `ar`) on the dependency's sources.
+- Archive entry names are also refused if they contain `:` (NTFS streams, drive letters), a Windows reserved device name (`CON`, `NUL`, `COM1`...), a trailing dot or space, a control character, or collide with another entry once case is ignored. Extracted files lose setuid, setgid and sticky bits and get mode 0644 (0755 if the archive marked them executable).
+- `build`, `run`, `test` and `sync` take `--locked` (fail if the lock does not already cover the manifest, never change it) and `--frozen` (never touch the lock or the network; fail if the cache lacks anything). CI-style use needs no surprises.
+- Two dependencies with the same name from different sources, or a dependency named like the project, are errors; a transitive dependency that disagrees with a direct one of the same name is an error naming both sources (no silent pick).
+- Cache folders are created with owner-only permissions (0700 on Unix). A cache entry whose `.complete` marker is missing is ignored and rebuilt.
+- TLS uses rustls with the bundled web PKI roots; certificate errors are never bypassed.
+
 ## Review Focus
 
 1. A hostile archive: `../evil`, absolute path, symlink out, hard link, a huge file (tar bomb), too many entries. Expect a clear refusal and nothing written outside the cache folder.
@@ -112,7 +124,7 @@
 **Interfaces:**
 - Produces: `pub fn extract(bytes: &[u8], dest: &Path) -> Result<(), String>`. It detects gzip-tar by the `1f 8b` magic and zip by `PK`, anything else is an error. `dest` must not exist yet; the function creates it. On any error it removes `dest` again.
 
-- [ ] **Step 1: Write the failing tests.** Build archives in the test itself (with the `tar` and `zip` crates, plus hand-built tar headers for the evil ones):
+- [ ] **Step 1: Write the failing tests.** Also: `refuses_colon_reserved_name_trailing_dot_and_case_collisions`, `strips_setuid_bits_and_sets_modes`. Build archives in the test itself (with the `tar` and `zip` crates, plus hand-built tar headers for the evil ones):
   - `extracts_tar_gz_and_strips_the_single_top_folder` (`lib-1.0/a.c`, `lib-1.0/inc/a.h` give `a.c`, `inc/a.h`).
   - `extracts_zip`.
   - `refuses_parent_directory_entries`, `refuses_absolute_entries`, `refuses_symlink_entries`, `refuses_hard_link_entries` (each: `Err`, `dest` does not exist afterwards, nothing created next to `dest`).
@@ -139,7 +151,7 @@
   - `pub fn download(url: &str) -> Result<Vec<u8>, String>`: applies `check_url` to the first URL and every redirect, the size limit while reading (not from `Content-Length`), timeouts, redirect limit.
   - `pub fn sha256_hex(bytes: &[u8]) -> String` (re-export of `crate::sha256::hex`).
 
-- [ ] **Step 1: Write the failing tests** using a tiny `std::net::TcpListener` server in the test module (serves fixed bytes, optional redirect, optional endless body): `archive_url_for_github_tag_and_rev_and_dot_git`, `check_url_allows_https_and_loopback_http_only`, `download_returns_the_body`, `download_follows_a_redirect_to_loopback`, `download_refuses_a_redirect_to_plain_http_elsewhere`, `download_stops_at_the_size_limit` (limit lowered through `download_with(url, Limits)`), `download_times_out_on_a_silent_server`, `unreachable_host_error_names_the_url_and_hints_at_offline` (message says the dependency could not be downloaded and that a filled cache works offline).
+- [ ] **Step 1: Write the failing tests** using a tiny `std::net::TcpListener` server in the test module (serves fixed bytes, optional redirect, optional endless body): `archive_url_for_github_tag_and_rev_and_dot_git`, `check_url_allows_https_and_loopback_http_only`, `download_returns_the_body`, `download_follows_a_redirect_to_loopback`, `download_refuses_a_redirect_to_plain_http_elsewhere`, `download_stops_at_the_size_limit` (limit lowered through `download_with(url, Limits)`), `download_times_out_on_a_silent_server`, `url_with_credentials_is_refused_and_errors_show_no_query_string`, `unreachable_host_error_names_the_url_and_hints_at_offline` (message says the dependency could not be downloaded and that a filled cache works offline).
 - [ ] **Step 2: Run to verify they fail.** Run: `cargo test --locked deps::fetch`. Expected: FAIL.
 - [ ] **Step 3: Implement** with a `ureq::Agent` built with redirects disabled so cforge follows them itself and can vet each target.
 - [ ] **Step 4: Run to verify they pass; `cargo +1.85.0 check --all-targets --locked`.** Expected: PASS.
@@ -251,7 +263,7 @@
   - `list`, `search`, `deps` still say "gone/not available" with a hint to use `tree` / `add`.
   - Old `[dependencies]` of migrated projects: `migrate` writes `libs.txt` entries as `{ system = true }` (it already does) and now says which of them to review.
 
-- [ ] **Step 1: Write the failing tests** (unit tests on the command functions with a temp project and the local server; CLI tests in `tests/libraries.rs`): `add_git_with_tag_edits_manifest_and_lock`, `add_url_without_sha256_is_a_usage_error_showing_the_forms`, `add_rejects_http_to_a_remote_host`, `add_dev_goes_to_dev_dependencies`, `remove_deletes_manifest_and_lock_entries`, `remove_unknown_name_fails`, `lock_after_manual_manifest_edit_fetches_the_new_dependency`, `update_changes_the_lock_when_the_tag_moved`, `tree_lists_transitive_dependencies_indented`, `sync_then_build_runs_no_dependency_steps`, `build_offline_with_full_cache_succeeds` (server stopped, `CFORGE_CACHE` set).
+- [ ] **Step 1: Write the failing tests** (unit tests on the command functions with a temp project and the local server; CLI tests in `tests/libraries.rs`): `add_git_with_tag_edits_manifest_and_lock`, `add_url_without_sha256_is_a_usage_error_showing_the_forms`, `add_rejects_http_to_a_remote_host`, `add_dev_goes_to_dev_dependencies`, `remove_deletes_manifest_and_lock_entries`, `remove_unknown_name_fails`, `lock_after_manual_manifest_edit_fetches_the_new_dependency`, `update_changes_the_lock_when_the_tag_moved`, `tree_lists_transitive_dependencies_indented`, `sync_then_build_runs_no_dependency_steps`, `build_offline_with_full_cache_succeeds` (server stopped, `CFORGE_CACHE` set), `locked_fails_when_lock_is_out_of_date_and_never_writes_it`, `frozen_never_uses_the_network`, `same_name_from_two_sources_is_an_error_naming_both`, `dependency_named_like_the_project_is_an_error`.
 - [ ] **Step 2: Run to verify they fail.** Run: `cargo test --locked`. Expected: FAIL on the new tests only.
 - [ ] **Step 3: Implement** the commands; remove `add`, `remove`, `lock`, `sync`, `update` from the "not available yet" list (keep `package`, `install`, `bindings`); update `commands_for_later_stages_say_so_instead_of_failing_oddly` to use `["package", "install"]`.
 - [ ] **Step 4: Run to verify they pass; run the whole suite.** Expected: PASS.
