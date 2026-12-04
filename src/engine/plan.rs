@@ -478,7 +478,8 @@ mod tests {
         let root = tree("spaces", &["src/my file.c"]);
         let p = plan(&manifest(Lang::C, Kind::Bin), &root, &opts(Profile::Debug, false)).unwrap();
         let c = p.steps.iter().find(|s| s.kind == StepKind::Compile).unwrap();
-        assert!(c.argv.iter().any(|a| a == "src/my file.c"), "{:?}", c.argv);
+        let want = Path::new("src").join("my file.c").to_string_lossy().into_owned();
+        assert!(c.argv.contains(&want), "{:?}", c.argv);
     }
 
     #[test]
