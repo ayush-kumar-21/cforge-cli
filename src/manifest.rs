@@ -135,13 +135,13 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
         && name != ".."
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
     if !name_ok {
-        return Err(format!("project name '{name}' may only contain letters, digits, '_', '-' and '.'"));
+        return Err(format!("project name {name:?} may only contain letters, digits, '_', '-' and '.'"));
     }
     for (key, value) in
         [("src", &m.paths.src), ("include", &m.paths.include), ("tests", &m.paths.tests), ("build", &m.paths.build)]
     {
         if !is_plain_folder(value) {
-            return Err(format!("paths.{key} = '{value}' must be a folder inside the project"));
+            return Err(format!("paths.{key} = {value:?} must be a folder inside the project"));
         }
     }
     Ok(())
@@ -173,6 +173,14 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_error_does_not_echo_control_characters() {
+        let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+        m.paths.src = "a\u{1b}[31mb".to_string();
+        let e = validate_names(&m).unwrap_err();
+        assert!(!e.chars().any(char::is_control), "{e:?}");
+    }
 
     fn temp(label: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("cforge_manifest_{label}_{}", std::process::id()));

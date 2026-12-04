@@ -51,7 +51,7 @@ pub fn migrate(dir: &Path) -> Result<Migrated, String> {
         if manifest::is_plain_folder(v) {
             Ok(v.to_string())
         } else {
-            Err(format!(".cforge.toml: {key} = '{v}' must be a folder inside the project"))
+            Err(format!(".cforge.toml: {key} = {v:?} must be a folder inside the project"))
         }
     };
     let (c_src, cpp_src) = (old_path("c_src", "src")?, old_path("cpp_src", "src")?);
@@ -150,6 +150,16 @@ mod tests {
             std::fs::write(p, body).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn folder_error_does_not_echo_control_characters() {
+        let d = old_project(
+            "esc",
+            &[(".cforge.toml", "[paths]\nc_src = \"a\\u001b[31mb\"\n"), ("CMakeLists.txt", GENERATED)],
+        );
+        let e = migrate(&d).err().unwrap();
+        assert!(!e.chars().any(char::is_control), "{e:?}");
     }
 
     const GENERATED: &str = "set(CMAKE_CXX_STANDARD 20)\ninclude(.cforge_config.cmake)\n";
