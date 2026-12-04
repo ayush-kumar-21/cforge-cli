@@ -57,8 +57,10 @@ impl Lock {
     pub fn covers(&self, deps: &[Dependency]) -> bool {
         deps.iter().all(|d| {
             let Some(l) = self.get(&d.name) else { return false };
+            let sha = l.hash.len() == 64 && l.hash.chars().all(|c| c.is_ascii_hexdigit());
             match &d.source {
-                Source::System => l.source == "system",
+                Source::System => l.source == "system" && l.resolved == "system" && l.hash == "system",
+                _ if !sha => false,
                 Source::Url { url, sha256 } => l.source == *url && l.hash == *sha256,
                 Source::Git { url, tag, rev } => l.source == *url && Some(&l.resolved) == tag.as_ref().or(rev.as_ref()),
             }
@@ -126,7 +128,7 @@ mod tests {
             dep("fmt", Source::Git { url: "https://github.com/fmtlib/fmt".into(), tag: Some(tag.into()), rev: None })
         };
         let mut l = Lock::empty();
-        l.upsert(locked("fmt", "https://github.com/fmtlib/fmt", "10.2.1", "h"));
+        l.upsert(locked("fmt", "https://github.com/fmtlib/fmt", "10.2.1", H64));
         assert!(l.covers(&[git("10.2.1")]));
         assert!(!l.covers(&[git("11.0.0")]));
         let url = |u: &str, sha: &str| dep("z", Source::Url { url: u.into(), sha256: sha.into() });
@@ -135,6 +137,21 @@ mod tests {
         assert!(!l.covers(&[url("https://x.test/other.tgz", H64)]));
         assert!(!l.covers(&[url("https://x.test/z.tgz", &H64.replace('0', "1"))]));
         assert!(!l.covers(&[dep("missing", Source::System)]));
+    }
+
+    #[test]
+    fn covers_refuses_entries_whose_hash_is_not_a_sha256() {
+        let git =
+            dep("fmt", Source::Git { url: "https://github.com/fmtlib/fmt".into(), tag: Some("1".into()), rev: None });
+        let mut l = Lock::empty();
+        for bad in ["", "h", "zz23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "system"] {
+            l.upsert(locked("fmt", "https://github.com/fmtlib/fmt", "1", bad));
+            assert!(!l.covers(std::slice::from_ref(&git)), "{bad:?}");
+        }
+        l.upsert(locked("fmt", "https://github.com/fmtlib/fmt", "1", H64));
+        assert!(l.covers(&[git]));
+        l.upsert(locked("m", "system", "system", "h"));
+        assert!(!l.covers(&[dep("m", Source::System)]), "system entries must say system in every field");
     }
 
     #[test]
