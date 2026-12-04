@@ -5,6 +5,8 @@ mod color;
 mod config;
 mod deps_lock;
 mod doctor;
+#[allow(dead_code)] // wired in by Task 6
+mod engine;
 mod ffi;
 mod flags;
 #[allow(dead_code)] // wired in by Task 6
