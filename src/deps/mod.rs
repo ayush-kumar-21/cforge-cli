@@ -22,6 +22,8 @@ pub struct Fetched {
     pub name: String,
     pub dir: PathBuf,
     pub locked: Locked,
+    /// The hash the lock had before, when this fetch changed it.
+    pub previous: Option<String>,
 }
 
 pub fn cache_root() -> PathBuf {
@@ -135,7 +137,7 @@ pub fn resolve_one(cache: &Cache, d: &Dependency, lock: &mut Lock, refresh: bool
         let locked =
             Locked { name: d.name.clone(), source: "system".into(), resolved: "system".into(), hash: "system".into() };
         lock.upsert(locked.clone());
-        return Ok(Fetched { name: d.name.clone(), dir: PathBuf::new(), locked });
+        return Ok(Fetched { name: d.name.clone(), dir: PathBuf::new(), locked, previous: None });
     }
     cache.ensure_dirs()?;
     let (source, resolved) = match &d.source {
@@ -169,9 +171,10 @@ pub fn resolve_one(cache: &Cache, d: &Dependency, lock: &mut Lock, refresh: bool
     }
     cache.store_archive(&got, &bytes)?;
     let dir = cache.ensure_source(&got, &bytes)?;
+    let previous = lock.get(&d.name).map(|l| l.hash.clone()).filter(|old| *old != got);
     let locked = Locked { name: d.name.clone(), source, resolved, hash: got };
     lock.upsert(locked.clone());
-    Ok(Fetched { name: d.name.clone(), dir, locked })
+    Ok(Fetched { name: d.name.clone(), dir, locked, previous })
 }
 
 /// Brings `cforge.lock` up to date with the manifest: fetches what the lock
@@ -184,7 +187,17 @@ pub fn lock(cache: &Cache, m: &Manifest, root: &Path, update: Option<&[String]>)
     for d in &all {
         let named = update.is_some_and(|u| u.is_empty() || u.contains(&d.name));
         if named || !lock.covers(std::slice::from_ref(d)) {
-            resolve_one(cache, d, &mut lock, named)?;
+            let f = resolve_one(cache, d, &mut lock, named)?;
+            match &f.previous {
+                Some(old) => eprintln!(
+                    "warning: {} {} now has different content than before (sha256 {} -> {}); check that this is expected",
+                    d.name, f.locked.resolved, old, f.locked.hash
+                ),
+                None if f.locked.hash != "system" => {
+                    eprintln!("   Locked {} {} (sha256 {})", d.name, f.locked.resolved, f.locked.hash)
+                }
+                None => {}
+            }
         }
     }
     if lock != before {
@@ -324,6 +337,22 @@ mod tests {
         assert_eq!(lock(&cache, &m, &root, None).unwrap().get("a").unwrap().hash, first.get("a").unwrap().hash);
         let updated = lock(&cache, &m, &root, Some(&["a".to_string()])).unwrap();
         assert_ne!(updated.get("a").unwrap().hash, first.get("a").unwrap().hash);
+    }
+
+    #[test]
+    fn refreshing_a_tag_that_now_has_different_content_reports_the_old_hash() {
+        let s = Server::start();
+        s.route("/o/a/archive/refs/tags/1.tar.gz", Reply::Body(tar_gz(&[("f.c", b"old")])));
+        let (cache, root) = cache_for("moved_tag", &s);
+        let d = git_dep("a", "1");
+        let mut l = lock(&cache, &manifest_of(std::slice::from_ref(&d)), &root, None).unwrap();
+        let old = l.get("a").unwrap().hash.clone();
+        let same = resolve_one(&cache, &d, &mut l, true).unwrap();
+        assert_eq!(same.previous, None, "unchanged content is not a change");
+        s.route("/o/a/archive/refs/tags/1.tar.gz", Reply::Body(tar_gz(&[("f.c", b"different")])));
+        let moved = resolve_one(&cache, &d, &mut l, true).unwrap();
+        assert_eq!(moved.previous, Some(old));
+        assert_ne!(moved.locked.hash, moved.previous.unwrap());
     }
 
     #[test]
