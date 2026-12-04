@@ -42,9 +42,9 @@ enum Kind {
 
 type Visit<'a> = &'a mut dyn FnMut(&str, Kind, bool, &mut dyn Read) -> Result<(), String>;
 
-fn walk(bytes: &[u8], visit: Visit) -> Result<(), String> {
+fn walk(bytes: &[u8], limits: &Limits, visit: Visit) -> Result<(), String> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        walk_tar(bytes, visit)
+        walk_tar(bytes, limits, visit)
     } else if bytes.starts_with(b"PK") {
         walk_zip(bytes, visit)
     } else {
@@ -52,8 +52,11 @@ fn walk(bytes: &[u8], visit: Visit) -> Result<(), String> {
     }
 }
 
-fn walk_tar(bytes: &[u8], visit: Visit) -> Result<(), String> {
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+fn walk_tar(bytes: &[u8], limits: &Limits, visit: Visit) -> Result<(), String> {
+    // Everything that comes out of the decompressor is bounded, including data
+    // that is skipped rather than extracted (headers, padding, ignored entries).
+    let cap = limits.max_bytes.saturating_add(limits.max_entries as u64 * 1024).saturating_add(1 << 20);
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes).take(cap));
     for entry in archive.entries().map_err(|e| format!("bad archive: {e}"))? {
         let mut entry = entry.map_err(|e| format!("bad archive: {e}"))?;
         let ty = entry.header().entry_type();
@@ -75,7 +78,7 @@ fn walk_zip(bytes: &[u8], visit: Visit) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| format!("bad archive: {e}"))?;
         // Windows tools sometimes write backslashes; treat them as separators.
-        let name = f.name().replace('\\', "/");
+        let name = f.name().map_err(|e| format!("bad archive: {e}"))?.replace('\\', "/");
         let mode = f.unix_mode().unwrap_or(0o644);
         let kind = if mode & 0o170000 == 0o120000 {
             Kind::Other
@@ -130,15 +133,16 @@ fn extract_into(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), String
     let mut deeper = false;
     let mut seen = std::collections::HashSet::new();
     let mut count = 0usize;
-    walk(bytes, &mut |name, kind, _, _| {
+    walk(bytes, limits, &mut |name, kind, _, _| {
+        // Every entry counts, metadata included.
+        count += 1;
+        if count > limits.max_entries {
+            return Err(format!("the archive has more than {} entries", limits.max_entries));
+        }
         match kind {
             Kind::Skip => return Ok(()),
             Kind::Other => return Err(format!("entry {name:?} is a link or special file; refusing to extract it")),
             _ => {}
-        }
-        count += 1;
-        if count > limits.max_entries {
-            return Err(format!("the archive has more than {} entries", limits.max_entries));
         }
         let comps = clean(name)?;
         if comps.is_empty() {
@@ -155,7 +159,7 @@ fn extract_into(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), String
 
     // Pass 2: write, counting the bytes that really come out.
     let mut written = 0u64;
-    walk(bytes, &mut |name, kind, exec, reader| {
+    walk(bytes, limits, &mut |name, kind, exec, reader| {
         if kind == Kind::Skip {
             return Ok(());
         }
@@ -327,6 +331,42 @@ mod tests {
         let big = tar_gz(&[E::File("a", &[b'x'; 5000])]);
         let e = extract_with(&big, &base.join("o2"), &Limits { max_bytes: 1000, max_entries: 10 });
         assert!(e.is_err() && !base.join("o2").exists());
+    }
+
+    /// A tar.gz of `n` pax global-header entries, each carrying `payload` bytes.
+    fn global_headers(n: usize, payload: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut out);
+            for _ in 0..n {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::XGlobalHeader);
+                h.set_size(payload as u64);
+                h.as_old_mut().name[..4].copy_from_slice(b"pax_");
+                h.set_cksum();
+                b.append(&h, vec![0u8; payload].as_slice()).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&out).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn metadata_entries_count_toward_the_entry_limit() {
+        let base = temp("meta");
+        let a = global_headers(5, 0);
+        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1 << 20, max_entries: 3 });
+        assert!(e.is_err() && !base.join("o").exists(), "{e:?}");
+    }
+
+    #[test]
+    fn data_that_is_never_extracted_still_counts_toward_the_size_limit() {
+        let base = temp("skipbomb");
+        let a = global_headers(1, 2_000_000);
+        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1000, max_entries: 10 });
+        assert!(e.is_err() && !base.join("o").exists(), "{e:?}");
     }
 
     #[test]
