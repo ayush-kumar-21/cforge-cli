@@ -108,3 +108,22 @@ fn serve(mut conn: TcpStream, routes: &Mutex<Vec<(String, Reply)>>, hits: &Atomi
         }
     }
 }
+
+/// A `.tar.gz` of `(path, contents)` files, with a top folder `lib/` like a release tarball.
+pub fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut b = tar::Builder::new(&mut out);
+        for (name, data) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            b.append_data(&mut h, format!("lib/{name}"), *data).unwrap();
+        }
+        b.finish().unwrap();
+    }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&out).unwrap();
+    gz.finish().unwrap()
+}
