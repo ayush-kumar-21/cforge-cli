@@ -55,11 +55,18 @@ fn source_lang(p: &Path) -> Option<Lang> {
 
 /// The compiler for the project's language: the manifest pin if any, else
 /// the platform choice. `cl` is refused because its flags differ from GCC's.
-fn compiler(m: &Manifest) -> Result<String, String> {
+fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
     let (pin, default): (&Option<String>, fn() -> String) = match m.project.language {
         Lang::C => (&m.toolchain.c, crate::platform::c_compiler),
         Lang::Cpp => (&m.toolchain.cxx, crate::platform::cxx_compiler),
     };
+    if let Some(p) = pin {
+        if !crate::toolchain::is_safe_pin(p, root) {
+            return Err(format!(
+                "[toolchain] pins '{p}', which isn't allowed: it has arguments, is a relative path, or is inside this project; use a compiler name or a path outside the project"
+            ));
+        }
+    }
     let c = pin.clone().unwrap_or_else(default);
     let stem = Path::new(&c).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
     if stem == "cl" {
@@ -152,7 +159,7 @@ pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
     crate::manifest::validate_standard(lang, &std)?;
     let var = if lang == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
     let mut cx = Ctx {
-        compiler: compiler(m)?,
+        compiler: compiler(m, root)?,
         lang,
         std,
         mode: opts.mode,
@@ -463,5 +470,16 @@ mod tests {
         let o = Options { mode: Profile::Debug, standard: Some("c++20".into()), tests: false };
         let p = plan(&manifest(Lang::Cpp, Kind::Bin), &root, &o).unwrap();
         assert!(p.steps[0].argv.contains(&"-std=c++20".to_string()));
+    }
+
+    #[test]
+    fn manifest_pin_with_arguments_or_inside_project_is_refused() {
+        let root = tree("pin", &["src/main.c"]);
+        for pin in ["gcc -E", "bin/evil", "./evil", root.join("evil").to_string_lossy().as_ref()] {
+            let mut m = manifest(Lang::C, Kind::Bin);
+            m.toolchain.c = Some(pin.to_string());
+            let e = plan(&m, &root, &opts(Profile::Debug, false)).unwrap_err();
+            assert!(e.contains("toolchain") && e.contains(pin), "{pin}: {e}");
+        }
     }
 }

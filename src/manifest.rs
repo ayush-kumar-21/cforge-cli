@@ -112,7 +112,33 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
         m.project.standard = default_standard(m.project.language).to_string();
     }
     validate_standard(m.project.language, &m.project.standard).map_err(|e| format!("{FILE}: {e}"))?;
+    validate_names(&m).map_err(|e| format!("{FILE}: {e}"))?;
     Ok(m)
+}
+
+/// The project name and folders end up in file paths and compiler arguments,
+/// and the file ships with the project, so a checkout must not be able to
+/// point them outside the project or turn them into compiler options.
+fn validate_names(m: &Manifest) -> Result<(), String> {
+    let name = &m.project.name;
+    let name_ok = !name.is_empty()
+        && !name.starts_with('-')
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !name_ok {
+        return Err(format!("project name '{name}' may only contain letters, digits, '_', '-' and '.'"));
+    }
+    for (key, value) in
+        [("src", &m.paths.src), ("include", &m.paths.include), ("tests", &m.paths.tests), ("build", &m.paths.build)]
+    {
+        let p = Path::new(value);
+        let climbs = p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+        if value.is_empty() || value.starts_with('-') || p.is_absolute() || climbs {
+            return Err(format!("paths.{key} = '{value}' must be a folder inside the project"));
+        }
+    }
+    Ok(())
 }
 
 impl Manifest {
@@ -217,5 +243,34 @@ mod tests {
         m.save(&d).unwrap();
         let text = std::fs::read_to_string(d.join("cforge.toml")).unwrap();
         assert!(text.contains("zlib") && text.contains("sha256"), "{text}");
+    }
+
+    #[test]
+    fn load_rejects_unsafe_paths_and_names() {
+        for (field, value) in [
+            ("build", "../outside"),
+            ("build", "/abs/path"),
+            ("build", ""),
+            ("include", "-Ievil"),
+            ("src", "a/../../b"),
+            ("tests", "/etc"),
+        ] {
+            let d = temp(&format!("path_{}", value.len() + field.len()));
+            let text = "[project]\nname = \"x\"\nlanguage = \"c\"\nkind = \"bin\"\n[paths]\nsrc = \"src\"\ninclude = \"include\"\ntests = \"tests\"\nbuild = \"build\"\n"
+            .to_string()
+            .replace(&format!("{field} = \""), &format!("{field} = \"{value}\"\n#"));
+            std::fs::write(d.join("cforge.toml"), text).unwrap();
+            let e = load(&d).unwrap_err();
+            assert!(e.contains("paths") && e.contains(field), "{field}={value:?}: {e}");
+        }
+        for bad in ["../x", "a/b", "-rf", "", ".", "..", "a b"] {
+            let d = temp(&format!("name_{}", bad.len()));
+            std::fs::write(
+                d.join("cforge.toml"),
+                format!("[project]\nname = \"{bad}\"\nlanguage = \"c\"\nkind = \"bin\"\n"),
+            )
+            .unwrap();
+            assert!(load(&d).unwrap_err().contains("name"), "{bad:?} accepted");
+        }
     }
 }

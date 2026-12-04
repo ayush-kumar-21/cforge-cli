@@ -29,7 +29,7 @@ fn write_toolchain_file(entries: &[(String, String)]) {
 /// file, because anything else gets split into a command plus arguments. toolchain.txt ships with the project and cforge *runs* what it
 /// names (even for `doctor`), so a relative path or one inside the project
 /// would let a checkout choose its own program.
-fn is_safe_pin(pin: &str, project: &Path) -> bool {
+pub fn is_safe_pin(pin: &str, project: &Path) -> bool {
     let path = Path::new(pin);
     if pin.contains(char::is_whitespace) && !(path.is_absolute() && path.is_file()) {
         return false;
