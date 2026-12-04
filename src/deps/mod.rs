@@ -8,6 +8,7 @@ pub mod archive;
 pub mod build;
 #[allow(dead_code)] // wired up by tasks 5-9
 pub mod fetch;
+pub mod system;
 #[cfg(test)]
 pub mod testserver;
 

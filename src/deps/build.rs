@@ -14,6 +14,8 @@ pub struct Built {
     pub include_dirs: Vec<PathBuf>,
     pub archives: Vec<PathBuf>,
     pub libs: Vec<String>,
+    /// `-L` folders for `libs` that are not in the compiler's default search path.
+    pub lib_dirs: Vec<PathBuf>,
     pub system_flags: Vec<String>,
 }
 
@@ -231,7 +233,8 @@ impl Walk<'_> {
 
     fn build_one(&mut self, d: &Dependency) -> Result<Built, String> {
         if d.source == Source::System {
-            return Err(format!("dependency {:?}: system libraries are not supported yet", d.name));
+            resolve_one(self.cache, d, self.lock, false)?; // records it in the lock
+            return crate::deps::system::find(&d.name, &crate::deps::system::SearchPaths::standard());
         }
         let fetched = resolve_one(self.cache, d, self.lock, false)?;
         let mut p = prepare(d, &fetched.dir)?;
@@ -263,7 +266,14 @@ impl Walk<'_> {
         };
         let libs =
             m.link.libs.iter().chain(if cfg!(windows) { m.link.windows.iter() } else { [].iter() }).cloned().collect();
-        Ok(Built { name: d.name.clone(), include_dirs: p.include_dirs, archives, libs, system_flags: Vec::new() })
+        Ok(Built {
+            name: d.name.clone(),
+            include_dirs: p.include_dirs,
+            archives,
+            libs,
+            lib_dirs: Vec::new(),
+            system_flags: Vec::new(),
+        })
     }
 }
 
@@ -554,6 +564,23 @@ mod tests {
         let names: Vec<&str> = built.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["mid", "low"], "a library comes before the one it uses");
         assert!(lock.get("low").is_some(), "the lock learns about libraries of libraries");
+    }
+
+    #[test]
+    fn a_system_dependency_is_found_and_recorded_in_the_lock() {
+        let fx = fixture("system");
+        let m_dep = Dependency { name: "m".into(), source: Source::System, build: None };
+        let mut lock = Lock::empty();
+        let built = build_all(&fx.cache, &fx.project(&[m_dep]), Profile::Debug, false, &mut lock).unwrap();
+        assert_eq!(built[0].libs, ["m"]);
+        assert!(built[0].archives.is_empty());
+        let l = lock.get("m").unwrap();
+        assert_eq!((l.source.as_str(), l.resolved.as_str(), l.hash.as_str()), ("system", "system", "system"));
+        let missing = Dependency { name: "nosuchlib".into(), source: Source::System, build: None };
+        let e = build_all(&fx.cache, &fx.project(&[missing]), Profile::Debug, false, &mut Lock::empty())
+            .map(|_| ())
+            .unwrap_err();
+        assert!(e.contains("nosuchlib") && e.contains("not found"), "{e}");
     }
 
     #[test]

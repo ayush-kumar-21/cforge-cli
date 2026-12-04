@@ -221,7 +221,12 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             .chain(extras.deps.iter().flat_map(|d| d.system_flags.iter().cloned()))
             .collect(),
         dep_archives: extras.deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
-        dep_flags: extras.deps.iter().flat_map(|d| d.libs.iter().map(|l| format!("-l{l}"))).collect(),
+        dep_flags: extras
+            .deps
+            .iter()
+            .flat_map(|d| d.lib_dirs.iter().map(|p| format!("-L{}", p.display())))
+            .chain(extras.deps.iter().flat_map(|d| d.libs.iter().map(|l| format!("-l{l}"))))
+            .collect(),
         libs: m
             .link
             .libs
@@ -609,6 +614,7 @@ mod tests {
             include_dirs: vec![PathBuf::from(format!("/cache/{name}/include"))],
             archives: vec![PathBuf::from(format!("/cache/{name}/lib{name}.a"))],
             libs: vec!["m".into()],
+            lib_dirs: vec![PathBuf::from(format!("/cache/{name}/lib"))],
             system_flags: vec![format!("-D{}_X", name.to_uppercase())],
         }
     }
@@ -638,6 +644,7 @@ mod tests {
             assert!(pos("/cache/png/libpng.a") < pos("/cache/zlib/libzlib.a"), "{argv:?}");
             assert!(pos("-o") < pos("/cache/png/libpng.a"), "{argv:?}");
             assert!(argv.contains(&"-lm".to_string()));
+            assert!(pos("-L/cache/png/lib") < pos("-lm"), "{argv:?}");
             assert!(
                 link.inputs.contains(&PathBuf::from("/cache/zlib/libzlib.a")),
                 "archives are inputs: {:?}",
