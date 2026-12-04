@@ -119,7 +119,7 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
 /// The project name and folders end up in file paths and compiler arguments,
 /// and the file ships with the project, so a checkout must not be able to
 /// point them outside the project or turn them into compiler options.
-fn validate_names(m: &Manifest) -> Result<(), String> {
+pub fn validate_names(m: &Manifest) -> Result<(), String> {
     let name = &m.project.name;
     let name_ok = !name.is_empty()
         && !name.starts_with('-')

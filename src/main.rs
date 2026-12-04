@@ -6,6 +6,7 @@ mod engine;
 mod flags;
 mod lockfile;
 mod manifest;
+mod migrate;
 mod platform;
 mod project;
 mod selfmgmt;
@@ -25,6 +26,7 @@ pub fn usage() -> ! {
     row("new", "<name> [opts]", "Create a project folder; run 'cforge new -h' for options");
     row("init", "[--lang <lang>]", "Start a project in the current folder (writes cforge.toml)");
     row("--git", "", "With new/init: also create a git repository (off by default)");
+    row("migrate", "", "Convert a project from an older cforge to cforge.toml");
     row("info", "", "Show the project: language, standard, compiler, folders, libraries");
     println!();
     println!("BUILD & RUN");
@@ -238,7 +240,11 @@ fn install_broken_pipe_hook() {
 
 /// A command that existed in an older cforge and is not in this one (yet).
 fn unavailable(cmd: &str, why: &str) -> ! {
-    eprintln!("{} '{cmd}' is {why}", color::red_err("error:"));
+    die(&format!("'{cmd}' is {why}"))
+}
+
+fn die(msg: &str) -> ! {
+    eprintln!("{} {msg}", color::red_err("error:"));
     std::process::exit(1);
 }
 
@@ -364,6 +370,18 @@ fn main() {
             _ => usage_error("expected 'toolchain list|install|use|default|remove'"),
         },
         "doctor" => doctor::run(),
+        "migrate" => match migrate::migrate(&std::env::current_dir().unwrap_or_default()) {
+            Ok(r) => {
+                platform::status("Wrote cforge.toml and cforge.lock.");
+                for n in &r.notes {
+                    println!("note: {n}");
+                }
+                if !r.deletable.is_empty() {
+                    println!("cforge no longer reads these; delete them when you are happy: {}", r.deletable.join(" "));
+                }
+            }
+            Err(e) => die(&e),
+        },
         "lang" => unavailable(cmd, "gone: a project has one language, set in cforge.toml"),
         "config" => unavailable(cmd, "gone: edit the [paths] table in cforge.toml instead"),
         "std" => project::std_cmd(args),

@@ -26,13 +26,18 @@ fn sanitize_project_name(raw: &str) -> String {
 /// takes whatever the user typed (which may be a path like `/tmp/foo`), so
 /// code that needs the real name asks here after entering the folder.
 pub fn current_project_name() -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
-    let dir_name = cwd.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
+    project_name_for(&std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf()))
+}
+
+/// The project name for the folder `dir`: its basename, sanitized.
+pub fn project_name_for(dir: &Path) -> String {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
     sanitize_project_name(&dir_name)
 }
 
 /// The language of the sources already in `src/`, if they are all one.
-fn detect_language(root: &Path, src: &str) -> Option<Lang> {
+pub fn detect_language(root: &Path, src: &str) -> Option<Lang> {
     let mut files = Vec::new();
     crate::build::walk_files(&root.join(src), &|_| true, &mut Default::default(), &mut files);
     let has = |lang: Lang| {
