@@ -227,14 +227,43 @@ pub fn is_loopback(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "::1" | "localhost")
 }
 
-/// https, or http to this machine only.
+/// Plain http to this machine is for tests only: always allowed in unit
+/// tests, otherwise only with CFORGE_ALLOW_LOOPBACK_HTTP=1 in the environment.
+/// A downloaded-from-the-internet manifest must not be able to probe local services.
+fn loopback_http_allowed() -> bool {
+    cfg!(test) || std::env::var("CFORGE_ALLOW_LOOPBACK_HTTP").is_ok_and(|v| v == "1")
+}
+
+/// https, or (when allowed) http to this machine only.
 pub fn check_transport(url: &str) -> Result<(), String> {
+    check_transport_with(url, loopback_http_allowed())
+}
+
+pub fn check_transport_with(url: &str, allow_loopback_http: bool) -> Result<(), String> {
     let (scheme, host) = url_parts(url)?;
     match scheme.as_str() {
         "https" => Ok(()),
-        "http" if is_loopback(&host) => Ok(()),
+        "http" if allow_loopback_http && is_loopback(&host) => Ok(()),
         _ => Err("must use https".into()),
     }
+}
+
+/// Hosts a public download must never be redirected to: this machine and
+/// private or link-local networks (literal addresses and `localhost`).
+pub fn is_internal_host(host: &str) -> bool {
+    if is_loopback(host) || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v) => v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified(),
+            std::net::IpAddr::V6(v) => {
+                let seg = v.segments()[0];
+                v.is_loopback() || v.is_unspecified() || seg & 0xfe00 == 0xfc00 || seg & 0xffc0 == 0xfe80
+            }
+        };
+    }
+    false
 }
 
 fn is_hex(s: &str, len: usize) -> bool {
@@ -482,6 +511,32 @@ mod tests {
             assert!(manifest_with(&bad).is_err(), "{bad}");
         }
         assert!(manifest_with(&format!("a = {{ url = \"http://127.0.0.1:8080/a.tgz\", sha256 = \"{H64}\" }}")).is_ok());
+    }
+
+    #[test]
+    fn loopback_http_needs_the_opt_in_and_internal_hosts_are_recognised() {
+        assert!(check_transport_with("http://127.0.0.1:9/a", true).is_ok());
+        assert!(check_transport_with("http://127.0.0.1:9/a", false).is_err());
+        assert!(check_transport_with("https://example.com/a", false).is_ok());
+        for internal in [
+            "127.0.0.1",
+            "localhost",
+            "foo.localhost",
+            "10.1.2.3",
+            "192.168.0.9",
+            "172.16.5.5",
+            "169.254.169.254",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "0.0.0.0",
+            "printer.local",
+        ] {
+            assert!(is_internal_host(internal), "{internal}");
+        }
+        for public in ["github.com", "8.8.8.8", "2606:4700::1111", "172.32.0.1"] {
+            assert!(!is_internal_host(public), "{public}");
+        }
     }
 
     #[test]

@@ -118,6 +118,11 @@ struct Ctx {
     mode_dir: PathBuf,
     include: PathBuf,
     extra: Vec<String>,
+    /// `-I` / `-isystem` flags for compile steps only.
+    inc: Vec<String>,
+    /// Dependency archives and their link flags, added to every link step.
+    dep_archives: Vec<PathBuf>,
+    dep_flags: Vec<String>,
     libs: Vec<String>,
     steps: Vec<Step>,
     seen: HashSet<PathBuf>,
@@ -130,7 +135,8 @@ impl Ctx {
         obj.push(".o");
         let obj = PathBuf::from(obj);
         if self.seen.insert(obj.clone()) {
-            let argv = compile_argv(&self.compiler, &self.std, self.mode, src, &obj, &self.include, &self.extra);
+            let flags: Vec<String> = self.inc.iter().chain(&self.extra).cloned().collect();
+            let argv = compile_argv(&self.compiler, &self.std, self.mode, src, &obj, &self.include, &flags);
             let mut dep = obj.clone().into_os_string();
             dep.push(".d");
             self.steps.push(Step {
@@ -151,6 +157,12 @@ impl Ctx {
         argv.extend(inputs.iter().map(|i| i.to_string_lossy().into_owned()));
         argv.push("-o".into());
         argv.push(output.to_string_lossy().into_owned());
+        let mut inputs = inputs;
+        for a in &self.dep_archives {
+            argv.push(a.to_string_lossy().into_owned());
+            inputs.push(a.clone());
+        }
+        argv.extend(self.dep_flags.iter().cloned());
         argv.extend(self.libs.iter().map(|l| format!("-l{l}")));
         self.steps.push(Step { kind: StepKind::Link, output: output.to_path_buf(), inputs, argv, depfile: None });
     }
@@ -162,12 +174,29 @@ impl Ctx {
     }
 }
 
-pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
-    let var = if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
-    plan_with(m, root, opts, split_flags(&std::env::var(var).unwrap_or_default()))
+/// What a dependency build or a project with dependencies adds to a plan.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    /// An explicit source list (relative to the root) instead of scanning `src/`.
+    pub sources: Option<Vec<PathBuf>>,
+    /// Extra `-I` folders (a dependency's own include folders).
+    pub own_includes: Vec<PathBuf>,
+    /// Build only the library: no extra programs, no tests.
+    pub library_only: bool,
+    /// Built dependencies: `-isystem` their headers, link their archives and libraries.
+    pub deps: Vec<crate::deps::build::Built>,
 }
 
-fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> Result<Plan, String> {
+pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
+    plan_ext(m, root, opts, &Extras::default())
+}
+
+pub fn plan_ext(m: &Manifest, root: &Path, opts: &Options, extras: &Extras) -> Result<Plan, String> {
+    let var = if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
+    plan_with(m, root, opts, split_flags(&std::env::var(var).unwrap_or_default()), extras)
+}
+
+fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extras: &Extras) -> Result<Plan, String> {
     let lang = m.project.language;
     let std = opts.standard.clone().unwrap_or_else(|| m.project.standard.clone());
     crate::manifest::validate_standard(lang, &std)?;
@@ -178,6 +207,21 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> R
         mode_dir: Path::new(&m.paths.build).join(opts.mode.dir_name()),
         include: PathBuf::from(&m.paths.include),
         extra,
+        inc: extras
+            .own_includes
+            .iter()
+            .flat_map(|p| ["-I".to_string(), p.to_string_lossy().into_owned()])
+            .chain(
+                extras
+                    .deps
+                    .iter()
+                    .flat_map(|d| d.include_dirs.iter())
+                    .flat_map(|p| ["-isystem".to_string(), p.to_string_lossy().into_owned()]),
+            )
+            .chain(extras.deps.iter().flat_map(|d| d.system_flags.iter().cloned()))
+            .collect(),
+        dep_archives: extras.deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
+        dep_flags: extras.deps.iter().flat_map(|d| d.libs.iter().map(|l| format!("-l{l}"))).collect(),
         libs: m
             .link
             .libs
@@ -194,7 +238,11 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> R
     let name = &m.project.name;
     let mut targets = Vec::new();
 
-    let main_srcs = if kind == Kind::HeaderOnly { Vec::new() } else { sources(root, src, Some(&bin_dir), lang)? };
+    let main_srcs = match (&extras.sources, kind) {
+        (_, Kind::HeaderOnly) => Vec::new(),
+        (Some(list), _) => list.clone(),
+        (None, _) => sources(root, src, Some(&bin_dir), lang)?,
+    };
     if kind != Kind::HeaderOnly && main_srcs.is_empty() {
         return Err(format!("no source files found in {}/", m.paths.src));
     }
@@ -228,7 +276,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> R
     // ponytail: extra programs link only their own files (plus the library for
     // kind=lib); sharing the main program's objects needs a library target.
     let mut extra_programs: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    {
+    if !extras.library_only {
         for entry in sorted_entries(&root.join(&bin_dir)) {
             let rel = bin_dir.join(entry.file_name().unwrap_or_default());
             if entry.is_dir() {
@@ -253,7 +301,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> R
         targets.push(Target { name: pname, output: out, is_test: false, is_bin: true });
     }
 
-    if opts.tests {
+    if opts.tests && !extras.library_only {
         for entry in sorted_entries(&root.join(&m.paths.tests)).into_iter().filter(|e| e.is_dir()) {
             let tname = entry.file_name().unwrap().to_string_lossy().into_owned();
             let files = sources(root, &Path::new(&m.paths.tests).join(&tname), None, lang)?;
@@ -546,10 +594,75 @@ mod tests {
         let mut m = manifest(Lang::C, Kind::Bin);
         m.link.libs = vec!["m".into()];
         m.link.windows = vec!["ws2_32".into()];
-        let p = plan_with(&m, &root, &opts(Profile::Debug, false), vec!["-fsanitize=address".into()]).unwrap();
+        let p =
+            plan_with(&m, &root, &opts(Profile::Debug, false), vec!["-fsanitize=address".into()], &Extras::default())
+                .unwrap();
         let link = p.steps.iter().find(|s| s.kind == StepKind::Link).unwrap();
         assert!(link.argv.contains(&"-fsanitize=address".to_string()), "{:?}", link.argv);
         assert!(link.argv.contains(&"-lm".to_string()), "{:?}", link.argv);
         assert_eq!(link.argv.contains(&"-lws2_32".to_string()), cfg!(windows), "{:?}", link.argv);
+    }
+
+    fn built(name: &str) -> crate::deps::build::Built {
+        crate::deps::build::Built {
+            name: name.into(),
+            include_dirs: vec![PathBuf::from(format!("/cache/{name}/include"))],
+            archives: vec![PathBuf::from(format!("/cache/{name}/lib{name}.a"))],
+            libs: vec!["m".into()],
+            system_flags: vec![format!("-D{}_X", name.to_uppercase())],
+        }
+    }
+
+    #[test]
+    fn plan_adds_isystem_for_dependency_headers_and_their_flags() {
+        let root = tree("isystem", &["src/main.c"]);
+        let extras = Extras { deps: vec![built("zlib")], own_includes: vec!["inc2".into()], ..Extras::default() };
+        let p = plan_ext_for_test(&manifest(Lang::C, Kind::Bin), &root, &extras);
+        let c = p.steps.iter().find(|s| s.kind == StepKind::Compile).unwrap();
+        let line = c.argv.join(" ");
+        assert!(line.contains("-I inc2"), "{line}");
+        assert!(line.contains("-isystem /cache/zlib/include"), "{line}");
+        assert!(line.contains("-DZLIB_X"), "{line}");
+        assert!(line.find("-I include").unwrap() < line.find("-isystem").unwrap(), "{line}");
+    }
+
+    #[test]
+    fn plan_links_dependency_archives_after_project_objects() {
+        let root = tree("deplink", &["src/main.c", "tests/t/main.c"]);
+        let extras = Extras { deps: vec![built("png"), built("zlib")], ..Extras::default() };
+        let m = manifest(Lang::C, Kind::Bin);
+        let p = plan_ext(&m, &root, &opts(Profile::Debug, true), &extras).unwrap();
+        for link in p.steps.iter().filter(|s| s.kind == StepKind::Link) {
+            let argv = &link.argv;
+            let pos = |x: &str| argv.iter().position(|a| a == x).unwrap_or_else(|| panic!("{x} missing in {argv:?}"));
+            assert!(pos("/cache/png/libpng.a") < pos("/cache/zlib/libzlib.a"), "{argv:?}");
+            assert!(pos("-o") < pos("/cache/png/libpng.a"), "{argv:?}");
+            assert!(argv.contains(&"-lm".to_string()));
+            assert!(
+                link.inputs.contains(&PathBuf::from("/cache/zlib/libzlib.a")),
+                "archives are inputs: {:?}",
+                link.inputs
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_sources_replace_scanning_and_library_only_skips_programs_and_tests() {
+        let root = tree("explicit", &["a.c", "b.c", "src/bin/prog.c", "tests/t/main.c"]);
+        let mut m = manifest(Lang::C, Kind::Lib);
+        m.paths.src = ".".into();
+        let extras = Extras { sources: Some(vec!["a.c".into()]), library_only: true, ..Extras::default() };
+        let p = plan_ext(&m, &root, &opts(Profile::Debug, true), &extras).unwrap();
+        let outs: Vec<String> = p.steps.iter().map(|s| s.output.to_string_lossy().into_owned()).collect();
+        assert_eq!(p.steps.len(), 2, "{outs:?}");
+        assert!(
+            outs.iter().any(|o| o.ends_with("a.c.o")) && !outs.iter().any(|o| o.contains("b.c") || o.contains("prog")),
+            "{outs:?}"
+        );
+        assert_eq!(p.targets.len(), 1);
+    }
+
+    fn plan_ext_for_test(m: &Manifest, root: &Path, extras: &Extras) -> Plan {
+        plan_ext(m, root, &opts(Profile::Debug, false), extras).unwrap()
     }
 }

@@ -4,8 +4,8 @@ use crate::lockfile::{Lock, Locked};
 use crate::manifest::{Dependency, Manifest, Source};
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)] // wired up by tasks 5-9
 pub mod archive;
+pub mod build;
 #[allow(dead_code)] // wired up by tasks 5-9
 pub mod fetch;
 #[cfg(test)]

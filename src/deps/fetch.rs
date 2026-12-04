@@ -32,6 +32,36 @@ pub fn check_url(url: &str) -> Result<(), String> {
     crate::manifest::check_transport(url).map_err(|e| format!("{} {e}", display_url(url)))
 }
 
+/// Whether a redirect from `from` to `to` may be followed. Redirects never
+/// downgrade to http, and a public URL can never send us to this machine or a
+/// private network (that would let a server probe internal services).
+pub fn redirect_allowed(from: &str, to: &str) -> Result<(), String> {
+    let (_, from_host) = crate::manifest::url_parts(from)?;
+    let (scheme, to_host) = crate::manifest::url_parts(to).map_err(|e| format!("redirect target {e}"))?;
+    let from_internal = crate::manifest::is_internal_host(&from_host);
+    let to_internal = crate::manifest::is_internal_host(&to_host);
+    if scheme != "https" && !(from_internal && to_internal) {
+        return Err(format!("{} redirects to a non-https address; refusing", display_url(from)));
+    }
+    if !from_internal && to_internal {
+        return Err(format!("{} redirects to an internal address; refusing", display_url(from)));
+    }
+    Ok(())
+}
+
+/// The URL a `Location` header points to, if following it is allowed.
+pub fn next_url(current: &str, location: &str) -> Result<String, String> {
+    let next = if let Some(path) = location.strip_prefix('/') {
+        let (scheme, rest) = current.split_once("://").unwrap_or(("https", ""));
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        format!("{scheme}://{authority}/{path}")
+    } else {
+        location.to_string()
+    };
+    redirect_allowed(current, &next)?;
+    Ok(next)
+}
+
 /// A URL for messages: no credentials, query string or fragment, which may carry tokens.
 pub fn display_url(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
@@ -78,13 +108,8 @@ pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| format!("{shown}: redirect without a location"))?
                 .to_string();
-            current = if let Some(path) = to.strip_prefix('/') {
-                let (scheme, rest) = current.split_once("://").unwrap_or(("https", ""));
-                let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-                format!("{scheme}://{authority}/{path}")
-            } else {
-                to
-            };
+            let next = next_url(&current, &to)?;
+            current = next;
             continue;
         }
         if status != 200 {
@@ -153,6 +178,39 @@ mod tests {
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_public_url_can_never_redirect_to_http_loopback_or_private_addresses() {
+        let from = "https://example.com/a.tgz";
+        for to in [
+            "http://example.com/a",
+            "https://127.0.0.1/a",
+            "https://localhost/a",
+            "https://169.254.169.254/latest",
+            "https://10.0.0.5/a",
+            "https://[::1]/a",
+            "https://u:p@example.com/a",
+            "ftp://example.com/a",
+        ] {
+            assert!(redirect_allowed(from, to).is_err(), "{to}");
+        }
+        assert!(redirect_allowed(from, "https://objects.githubusercontent.com/a").is_ok());
+        // a test server on this machine may redirect within this machine
+        assert!(redirect_allowed("http://127.0.0.1:9/a", "http://127.0.0.1:10/b").is_ok());
+        // but a loopback start never redirects to the open internet over http
+        assert!(redirect_allowed("http://127.0.0.1:9/a", "http://example.com/b").is_err());
+    }
+
+    #[test]
+    fn next_url_resolves_paths_and_applies_the_redirect_rules() {
+        assert_eq!(next_url("https://example.com/a?x=1", "/b").unwrap(), "https://example.com/b");
+        assert_eq!(
+            next_url("https://example.com/a", "https://cdn.example.org/c").unwrap(),
+            "https://cdn.example.org/c"
+        );
+        assert!(next_url("https://example.com/a", "http://127.0.0.1:9200/_search").is_err());
+        assert!(next_url("https://example.com/a", "https://169.254.169.254/latest/meta-data").is_err());
     }
 
     #[test]
