@@ -34,7 +34,12 @@ impl State {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text: String = self.entries.iter().map(|(o, h)| format!("{o}\t{h}\n")).collect();
-        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+        // Written beside and renamed over, so a link at `path` is replaced, never followed.
+        let tmp = path.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Fresh only if the output exists, was recorded, and nothing it was
@@ -68,6 +73,8 @@ impl State {
     // ponytail: hashes file contents every build; switch to mtime+size when projects reach thousands of files
     fn fingerprint(&self, step: &Step) -> String {
         let mut buf: Vec<u8> = Vec::new();
+        buf.extend(tool_identity(step.argv.first().map(String::as_str).unwrap_or("")).as_bytes());
+        buf.push(0);
         for a in &step.argv {
             buf.extend(a.as_bytes());
             buf.push(0);
@@ -87,6 +94,29 @@ impl State {
             buf.push(0);
         }
         sha256::hex(&buf)
+    }
+}
+
+/// Which program a step runs: where it was found and its size and modified
+/// time, so an upgraded or swapped compiler rebuilds what it built.
+// ponytail: looks at argv[0] only; a wrapper such as ccache hides the real compiler's upgrade
+fn tool_identity(program: &str) -> String {
+    let path = if program.contains(['/', '\\']) {
+        Some(PathBuf::from(program))
+    } else {
+        crate::platform::command_path(program)
+    };
+    let Some(path) = path else { return format!("{program}:unresolved") };
+    match std::fs::metadata(&path) {
+        Ok(m) => {
+            let secs = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}:{}:{secs}", path.display(), m.len())
+        }
+        Err(_) => format!("{}:unreadable", path.display()),
     }
 }
 
@@ -152,6 +182,20 @@ mod tests {
         let mut other = f.step.clone();
         other.argv.push("-O2".into());
         assert!(!s.is_fresh(&other));
+    }
+
+    #[test]
+    fn replacing_the_compiler_makes_step_stale() {
+        let f = fixture("tool");
+        let tool = f.root.join("fakecc");
+        std::fs::write(&tool, "version 1").unwrap();
+        let mut step = f.step.clone();
+        step.argv[0] = tool.to_string_lossy().into_owned();
+        let mut s = State::load(&f.state_file, &f.root);
+        s.record(&step);
+        assert!(s.is_fresh(&step));
+        std::fs::write(&tool, "version 2, upgraded").unwrap();
+        assert!(!s.is_fresh(&step));
     }
 
     #[test]

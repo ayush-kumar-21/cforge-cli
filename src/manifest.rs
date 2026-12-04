@@ -65,6 +65,15 @@ pub struct Paths {
     pub build: String,
 }
 
+/// System libraries every link step adds as `-l<name>`; `windows` only on Windows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Link {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
     pub project: Project,
@@ -72,6 +81,8 @@ pub struct Manifest {
     pub toolchain: Toolchain,
     #[serde(default = "default_paths")]
     pub paths: Paths,
+    #[serde(default)]
+    pub link: Link,
     #[serde(default)]
     pub dependencies: toml::Table,
     #[serde(default, rename = "dev-dependencies")]
@@ -144,6 +155,14 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
             return Err(format!("paths.{key} = {value:?} must be a folder inside the project"));
         }
     }
+    for lib in m.link.libs.iter().chain(&m.link.windows) {
+        let ok = !lib.is_empty()
+            && !lib.starts_with('-')
+            && lib.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'));
+        if !ok {
+            return Err(format!("link library {lib:?} may only contain letters, digits, '_', '+', '.' and '-'"));
+        }
+    }
     Ok(())
 }
 
@@ -159,6 +178,7 @@ impl Manifest {
             },
             toolchain: Toolchain::default(),
             paths: default_paths(),
+            link: Link::default(),
             dependencies: toml::Table::new(),
             dev_dependencies: toml::Table::new(),
         }
@@ -173,6 +193,18 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_libraries_must_be_plain_names() {
+        for bad in ["-Wl,-e,x", "a b", "", "x\u{1b}", "../x"] {
+            let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+            m.link.libs = vec![bad.to_string()];
+            assert!(validate_names(&m).is_err(), "{bad:?}");
+        }
+        let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+        m.link.libs = vec!["m".into(), "stdc++".into()];
+        assert!(validate_names(&m).is_ok());
+    }
 
     #[test]
     fn folder_error_does_not_echo_control_characters() {

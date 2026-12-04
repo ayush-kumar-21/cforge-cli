@@ -49,6 +49,14 @@ pub fn validate_lib_type(kind: &str) {
     }
 }
 
+/// Libraries a template's code needs on Windows (it uses Winsock).
+pub fn windows_libs_for(template: &str) -> Vec<String> {
+    match canonical_template(template) {
+        Some("network-service") => vec!["ws2_32".to_string()],
+        _ => Vec::new(),
+    }
+}
+
 /// What kind of project a template makes.
 pub fn kind_for(template: &str) -> Kind {
     match template {
@@ -122,10 +130,19 @@ pub fn prompt_template() -> Option<String> {
 
 /// Writes the template's source files into the project in the current folder.
 pub fn scaffold(template: &str, project_name: &str, lang: Lang) {
-    let paths = crate::manifest::load(Path::new(".")).map(|m| m.paths).unwrap_or_else(|e| {
+    let mut m = crate::manifest::load(Path::new(".")).unwrap_or_else(|e| {
         eprintln!("Error: {e}");
         std::process::exit(1);
     });
+    let windows = windows_libs_for(template);
+    if !windows.is_empty() && m.link.windows.is_empty() && !crate::flags::get().dry_run {
+        m.link.windows = windows;
+        m.save(Path::new(".")).unwrap_or_else(|e| {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        });
+    }
+    let paths = m.paths;
     match lang {
         Lang::C => c::scaffold(&paths, template, project_name),
         Lang::Cpp => cpp::scaffold(&paths, template, project_name),
@@ -135,6 +152,13 @@ pub fn scaffold(template: &str, project_name: &str, lang: Lang) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_service_links_winsock_on_windows() {
+        assert_eq!(windows_libs_for("network-service"), ["ws2_32"]);
+        assert_eq!(windows_libs_for("server"), ["ws2_32"]);
+        assert!(windows_libs_for("console-app").is_empty());
+    }
 
     #[test]
     fn old_and_new_template_names_resolve_to_the_new_name() {

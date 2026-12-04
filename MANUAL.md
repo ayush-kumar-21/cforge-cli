@@ -85,6 +85,10 @@ include = "include"
 tests = "tests"
 build = "build"
 
+[link]                  # optional system libraries, added as -l<name> when linking
+libs = ["m"]            # every platform
+windows = ["ws2_32"]    # Windows only
+
 [dependencies]          # libraries (next stage)
 [dev-dependencies]
 ```
@@ -121,9 +125,11 @@ your compiler accepts.
   out so the test can bring its own `main`. A test passes when it exits 0.
 - **Flags.** `-std=<standard> -Wall -Wextra -Wpedantic -I include`, plus `-O0 -g`
   (debug), `-O2 -DNDEBUG` (release) or `-O2 -g -DNDEBUG` (relwithdebinfo).
-  `CFLAGS` / `CXXFLAGS` from the environment are added.
+  `CFLAGS` / `CXXFLAGS` from the environment are added to compiling and linking.
+  `CC` / `CXX` may include arguments, such as `ccache cc`.
 - **Up to date.** For every step cforge records a hash of the command line, the
-  inputs, the headers the compiler reported (`-MMD`), and the output. Changing
+  inputs, the headers the compiler reported (`-MMD`), the compiler program itself (so
+  an upgraded compiler rebuilds), and the output. Changing
   one header rebuilds only the files that include it; an output damaged by an
   interrupted build is rebuilt.
 - **Compiler.** The `[toolchain]` pin, else `CC`/`CXX`, else GCC (Clang on

@@ -2,11 +2,12 @@
 use super::plan::{self, Plan, Step, StepKind};
 use super::state::State;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+#[derive(Debug)]
 pub struct Summary {
     pub ran: usize,
     pub skipped: usize,
@@ -120,6 +121,17 @@ fn remove_stale(obj_dir: &Path, root: &Path, plan: &Plan) {
     }
 }
 
+fn first_link(dir: &Path) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let t = e.file_type().ok()?;
+        if t.is_symlink() || (t.is_dir() && first_link(&p).is_some()) {
+            return if t.is_symlink() { Some(p) } else { first_link(&p) };
+        }
+    }
+    None
+}
+
 /// Loads the project in `root`, plans and runs it.
 pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(Plan, Summary), String> {
     let m = crate::manifest::load(root)?;
@@ -146,6 +158,11 @@ pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(
     std::fs::create_dir_all(&mode_dir).map_err(|e| format!("{}: {e}", mode_dir.display()))?;
     if outside(&mode_dir) {
         return Err(refuse(&mode_dir));
+    }
+    // cforge never makes links, so one anywhere in here is a trap: objects,
+    // the state file or outputs would be written through it.
+    if let Some(l) = first_link(&mode_dir) {
+        return Err(format!("{} is a link; refusing to build through it (delete it to continue)", l.display()));
     }
     // Cleaned against the plan *with* tests, so a build that skips them does
     // not throw their objects away; if that plan cannot be made, clean nothing.
@@ -255,6 +272,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn links_inside_the_mode_folder_are_refused() {
+        for link in [".cforge-state", "obj"] {
+            let Some(root) = project(&format!("inner{}", link.len()), &[("src/main.c", MAIN)]) else { return };
+            let victim = std::env::temp_dir().join(format!("cforge_victim_{}_{}", link.len(), std::process::id()));
+            let _ = std::fs::remove_dir_all(&victim);
+            std::fs::create_dir_all(&victim).unwrap();
+            std::fs::write(victim.join("keep.o"), "mine").unwrap();
+            let target = if link == "obj" { victim.clone() } else { victim.join("keep.o") };
+            std::fs::create_dir_all(root.join("build/debug")).unwrap();
+            std::os::unix::fs::symlink(&target, root.join("build/debug").join(link)).unwrap();
+            let e = build(&root, &opts(), Some(1)).unwrap_err();
+            assert!(e.contains("link"), "{link}: {e}");
+            assert_eq!(std::fs::read_to_string(victim.join("keep.o")).unwrap(), "mine", "{link}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stale_cleanup_does_not_follow_symlinks_out_of_the_build_dir() {
         let Some(root) = project("symlink", &[("src/main.c", MAIN)]) else { return };
         let outside = std::env::temp_dir().join(format!("cforge_outside_{}", std::process::id()));
@@ -262,7 +297,7 @@ mod tests {
         std::fs::write(outside.join("precious.o"), "keep me").unwrap();
         build(&root, &opts(), Some(1)).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("build/debug/obj/escape")).unwrap();
-        build(&root, &opts(), Some(1)).unwrap();
+        assert!(build(&root, &opts(), Some(1)).is_err(), "a link inside build/ must stop the build");
         assert!(outside.join("precious.o").exists(), "cleanup deleted a file outside the project");
     }
 
@@ -274,7 +309,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("build")).unwrap();
-        let e = build(&root, &opts(), Some(1)).err().expect("build into a link leaving the project must fail");
+        let e = build(&root, &opts(), Some(1)).expect_err("build into a link leaving the project must fail");
         assert!(e.contains("outside the project"), "{e}");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "something was written outside");
     }

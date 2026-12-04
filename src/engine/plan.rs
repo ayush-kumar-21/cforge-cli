@@ -118,6 +118,7 @@ struct Ctx {
     mode_dir: PathBuf,
     include: PathBuf,
     extra: Vec<String>,
+    libs: Vec<String>,
     steps: Vec<Step>,
     seen: HashSet<PathBuf>,
 }
@@ -144,10 +145,13 @@ impl Ctx {
     }
 
     fn link(&mut self, output: &Path, inputs: Vec<PathBuf>) {
-        let mut argv = vec![self.compiler.clone()];
+        // CFLAGS/CXXFLAGS go to the link too: -fsanitize, -pthread, -m32 need it.
+        let mut argv = compiler_argv(&self.compiler);
+        argv.extend(self.extra.iter().cloned());
         argv.extend(inputs.iter().map(|i| i.to_string_lossy().into_owned()));
         argv.push("-o".into());
         argv.push(output.to_string_lossy().into_owned());
+        argv.extend(self.libs.iter().map(|l| format!("-l{l}")));
         self.steps.push(Step { kind: StepKind::Link, output: output.to_path_buf(), inputs, argv, depfile: None });
     }
 
@@ -159,17 +163,28 @@ impl Ctx {
 }
 
 pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
+    let var = if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
+    plan_with(m, root, opts, split_flags(&std::env::var(var).unwrap_or_default()))
+}
+
+fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>) -> Result<Plan, String> {
     let lang = m.project.language;
     let std = opts.standard.clone().unwrap_or_else(|| m.project.standard.clone());
     crate::manifest::validate_standard(lang, &std)?;
-    let var = if lang == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
     let mut cx = Ctx {
         compiler: compiler(m, root)?,
         std,
         mode: opts.mode,
         mode_dir: Path::new(&m.paths.build).join(opts.mode.dir_name()),
         include: PathBuf::from(&m.paths.include),
-        extra: split_flags(&std::env::var(var).unwrap_or_default()),
+        extra,
+        libs: m
+            .link
+            .libs
+            .iter()
+            .chain(if cfg!(windows) { m.link.windows.iter() } else { [].iter() })
+            .cloned()
+            .collect(),
         steps: Vec::new(),
         seen: HashSet::new(),
     };
@@ -262,6 +277,12 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// $CC may be a command line ("ccache cc"): program first, then its arguments.
+fn compiler_argv(compiler: &str) -> Vec<String> {
+    let (program, args) = crate::platform::command_parts(compiler);
+    std::iter::once(program).chain(args).map(String::from).collect()
+}
+
 pub fn compile_argv(
     compiler: &str,
     std: &str,
@@ -271,7 +292,8 @@ pub fn compile_argv(
     include: &Path,
     extra: &[String],
 ) -> Vec<String> {
-    let mut a = vec![compiler.to_string(), format!("-std={std}")];
+    let mut a = compiler_argv(compiler);
+    a.push(format!("-std={std}"));
     let mode_flags: &[&str] = match mode {
         Profile::Debug => &["-O0", "-g"],
         Profile::Release => &["-O2", "-DNDEBUG"],
@@ -501,5 +523,32 @@ mod tests {
         let p = plan(&manifest(Lang::C, Kind::HeaderOnly), &root, &opts(Profile::Debug, false)).unwrap();
         assert_eq!(count(&p, StepKind::Link), 1);
         assert!(p.targets.iter().any(|t| t.name == "demo_example" && t.is_bin));
+    }
+
+    #[test]
+    fn compiler_setting_with_arguments_is_split_into_program_and_arguments() {
+        let a = compile_argv(
+            "ccache cc",
+            "c17",
+            Profile::Debug,
+            Path::new("src/a.c"),
+            Path::new("o.o"),
+            Path::new("include"),
+            &[],
+        );
+        assert_eq!(&a[..2], ["ccache", "cc"], "{a:?}");
+    }
+
+    #[test]
+    fn cflags_and_link_libraries_reach_the_link_step() {
+        let root = tree("linkflags", &["src/main.c"]);
+        let mut m = manifest(Lang::C, Kind::Bin);
+        m.link.libs = vec!["m".into()];
+        m.link.windows = vec!["ws2_32".into()];
+        let p = plan_with(&m, &root, &opts(Profile::Debug, false), vec!["-fsanitize=address".into()]).unwrap();
+        let link = p.steps.iter().find(|s| s.kind == StepKind::Link).unwrap();
+        assert!(link.argv.contains(&"-fsanitize=address".to_string()), "{:?}", link.argv);
+        assert!(link.argv.contains(&"-lm".to_string()), "{:?}", link.argv);
+        assert_eq!(link.argv.contains(&"-lws2_32".to_string()), cfg!(windows), "{:?}", link.argv);
     }
 }
