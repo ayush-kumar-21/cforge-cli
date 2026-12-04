@@ -1,0 +1,229 @@
+//! Downloads with a strict policy: https only (or loopback http for tests),
+//! no credentials in URLs, bounded size, time and redirects.
+use crate::manifest::Source;
+use std::time::Duration;
+
+pub struct Limits {
+    pub max_bytes: u64,
+    pub max_redirects: u32,
+    pub timeout: Duration,
+}
+
+pub const LIMITS: Limits = Limits { max_bytes: 256 << 20, max_redirects: 5, timeout: Duration::from_secs(60) };
+
+/// The archive to download for a dependency source.
+pub fn archive_url(source: &Source) -> Result<String, String> {
+    match source {
+        Source::Url { url, .. } => Ok(url.clone()),
+        Source::Git { url, tag, rev } => {
+            let repo = url.trim_end_matches('/').trim_end_matches(".git");
+            match (tag, rev) {
+                (Some(t), None) => Ok(format!("{repo}/archive/refs/tags/{t}.tar.gz")),
+                (None, Some(r)) => Ok(format!("{repo}/archive/{r}.tar.gz")),
+                _ => Err("a git dependency needs a tag or a rev".into()),
+            }
+        }
+        Source::System => Err("a system library has nothing to download".into()),
+    }
+}
+
+/// https, or http to this machine only; never credentials.
+pub fn check_url(url: &str) -> Result<(), String> {
+    crate::manifest::check_transport(url).map_err(|e| format!("{} {e}", display_url(url)))
+}
+
+/// A URL for messages: no credentials, query string or fragment, which may carry tokens.
+pub fn display_url(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
+    if scheme.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{scheme}://{rest}")
+    }
+}
+
+pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    download_with(url, &LIMITS)
+}
+
+pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .timeout_global(None)
+        .timeout_connect(Some(limits.timeout))
+        .timeout_recv_response(Some(limits.timeout))
+        .timeout_per_read(Some(limits.timeout))
+        .build()
+        .into();
+    let mut current = url.to_string();
+    for hop in 0..=limits.max_redirects {
+        check_url(&current)?;
+        let shown = display_url(&current);
+        let response = agent.get(&current).call().map_err(|e| {
+            format!("could not download {shown}: {e}. Check the connection; libraries already in the cache work offline (run `cforge sync` while online)")
+        })?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == limits.max_redirects {
+                return Err(format!("{shown}: too many redirects"));
+            }
+            let to = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("{shown}: redirect without a location"))?
+                .to_string();
+            current = if let Some(path) = to.strip_prefix('/') {
+                let (scheme, rest) = current.split_once("://").unwrap_or(("https", ""));
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                format!("{scheme}://{authority}/{path}")
+            } else {
+                to
+            };
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("{shown}: the server answered {status}"));
+        }
+        let mut body = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(limits.max_bytes + 1)
+            .read_to_end(&mut body)
+            .map_err(|e| format!("{shown}: the download was cut off ({e})"))?;
+        if body.len() as u64 > limits.max_bytes {
+            return Err(format!("{shown}: the download is larger than {} bytes", limits.max_bytes));
+        }
+        return Ok(body);
+    }
+    Err(format!("{}: too many redirects", display_url(url)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deps::testserver::{Reply, Server};
+
+    fn small() -> Limits {
+        Limits { max_bytes: 10_000, max_redirects: 2, timeout: Duration::from_millis(400) }
+    }
+
+    fn git(url: &str, tag: Option<&str>, rev: Option<&str>) -> Source {
+        Source::Git { url: url.into(), tag: tag.map(String::from), rev: rev.map(String::from) }
+    }
+
+    #[test]
+    fn archive_url_for_github_tag_rev_and_dot_git() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            archive_url(&git("https://github.com/fmtlib/fmt", Some("10.2.1"), None)).unwrap(),
+            "https://github.com/fmtlib/fmt/archive/refs/tags/10.2.1.tar.gz"
+        );
+        assert_eq!(
+            archive_url(&git("https://github.com/o/r.git", None, Some(rev))).unwrap(),
+            format!("https://github.com/o/r/archive/{rev}.tar.gz")
+        );
+        assert_eq!(
+            archive_url(&git("https://github.com/o/r/", Some("v1"), None)).unwrap(),
+            "https://github.com/o/r/archive/refs/tags/v1.tar.gz"
+        );
+        let u = Source::Url { url: "https://x.test/a.tgz".into(), sha256: "0".repeat(64) };
+        assert_eq!(archive_url(&u).unwrap(), "https://x.test/a.tgz");
+        assert!(archive_url(&Source::System).is_err());
+    }
+
+    #[test]
+    fn check_url_allows_https_and_loopback_http_only() {
+        for ok in ["https://example.com/a", "http://127.0.0.1:8080/a", "http://localhost/a", "http://[::1]:9/a"] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://example.com/a",
+            "ftp://example.com/a",
+            "file:///etc/passwd",
+            "https://u:p@example.com/a",
+            "example.com/a",
+            "http://127.0.0.1.evil.test/a",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn display_url_drops_query_and_fragment() {
+        assert_eq!(display_url("https://x.test/a.tgz?token=secret#frag"), "https://x.test/a.tgz");
+    }
+
+    #[test]
+    fn download_returns_the_body() {
+        let s = Server::start();
+        s.route("/a", Reply::Body(b"hello".to_vec()));
+        assert_eq!(download_with(&s.url("/a"), &small()).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn download_follows_a_redirect_to_loopback_and_stops_after_the_limit() {
+        let s = Server::start();
+        s.route("/a", Reply::Redirect("/b".into()));
+        s.route("/b", Reply::Body(b"there".to_vec()));
+        assert_eq!(download_with(&s.url("/a"), &small()).unwrap(), b"there");
+        s.route("/l1", Reply::Redirect("/l2".into()));
+        s.route("/l2", Reply::Redirect("/l3".into()));
+        s.route("/l3", Reply::Redirect("/l4".into()));
+        s.route("/l4", Reply::Body(b"x".to_vec()));
+        assert!(download_with(&s.url("/l1"), &small()).unwrap_err().contains("redirect"));
+    }
+
+    #[test]
+    fn download_refuses_a_redirect_to_plain_http_elsewhere() {
+        let s = Server::start();
+        s.route("/a", Reply::Redirect("http://example.com/evil".into()));
+        let e = download_with(&s.url("/a"), &small()).unwrap_err();
+        assert!(e.contains("https"), "{e}");
+    }
+
+    #[test]
+    fn download_stops_at_the_size_limit_even_for_an_endless_body() {
+        let s = Server::start();
+        s.route("/big", Reply::Endless);
+        let e = download_with(&s.url("/big"), &small()).unwrap_err();
+        assert!(e.contains("larger than"), "{e}");
+    }
+
+    #[test]
+    fn download_times_out_on_a_silent_server_and_fails_on_truncation_and_http_errors() {
+        let s = Server::start();
+        s.route("/quiet", Reply::Silent);
+        assert!(download_with(&s.url("/quiet"), &small()).is_err());
+        s.route("/cut", Reply::Truncated(b"half".to_vec()));
+        assert!(download_with(&s.url("/cut"), &small()).is_err());
+        s.route("/gone", Reply::Status(404));
+        assert!(download_with(&s.url("/gone"), &small()).unwrap_err().contains("404"));
+    }
+
+    #[test]
+    fn credentials_are_refused_and_errors_show_no_query_string() {
+        let e = download_with("https://user:pass@example.com/a.tgz?token=secret", &small()).unwrap_err();
+        assert!(!e.contains("pass") && !e.contains("secret"), "{e}");
+        let s = Server::start();
+        s.route("/gone", Reply::Status(404));
+        let e = download_with(&format!("{}?token=secret", s.url("/gone")), &small()).unwrap_err();
+        assert!(!e.contains("secret"), "{e}");
+    }
+
+    #[test]
+    fn unreachable_host_error_names_the_url_and_mentions_the_offline_cache() {
+        let s = Server::start();
+        let url = s.url("/a");
+        s.stop();
+        std::thread::sleep(Duration::from_millis(100));
+        let e = download_with(&url, &small()).unwrap_err();
+        assert!(e.contains("127.0.0.1") && e.contains("cache"), "{e}");
+    }
+}
