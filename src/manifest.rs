@@ -116,6 +116,27 @@ pub fn validate_standard(lang: Lang, value: &str) -> Result<(), String> {
 
 const FILE: &str = "cforge.toml";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Git { url: String, tag: Option<String>, rev: Option<String> },
+    Url { url: String, sha256: String },
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildSpec {
+    pub sources: Vec<String>,
+    pub include: Vec<String>,
+    pub std: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dependency {
+    pub name: String,
+    pub source: Source,
+    pub build: Option<BuildSpec>,
+}
+
 pub fn load(dir: &Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(dir.join(FILE)).map_err(|e| format!("{FILE}: {e}"))?;
     let mut m: Manifest = toml::from_str(&text).map_err(|e| format!("{FILE}: {e}"))?;
@@ -124,7 +145,21 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
     }
     validate_standard(m.project.language, &m.project.standard).map_err(|e| format!("{FILE}: {e}"))?;
     validate_names(&m).map_err(|e| format!("{FILE}: {e}"))?;
+    validate_dependencies(&m).map_err(|e| format!("{FILE}: {e}"))?;
     Ok(m)
+}
+
+fn validate_dependencies(m: &Manifest) -> Result<(), String> {
+    let all: Vec<Dependency> = m.dependencies()?.into_iter().chain(m.dev_dependencies()?).collect();
+    for (i, d) in all.iter().enumerate() {
+        if d.name == m.project.name {
+            return Err(format!("dependency {:?} has the same name as the project", d.name));
+        }
+        if all[..i].iter().any(|o| o.name == d.name) {
+            return Err(format!("dependency {:?} is listed twice", d.name));
+        }
+    }
+    Ok(())
 }
 
 /// A folder setting is one relative path of plain names: not empty, no "..",
@@ -140,12 +175,7 @@ pub fn is_plain_folder(value: &str) -> bool {
 /// point them outside the project or turn them into compiler options.
 pub fn validate_names(m: &Manifest) -> Result<(), String> {
     let name = &m.project.name;
-    let name_ok = !name.is_empty()
-        && !name.starts_with('-')
-        && name != "."
-        && name != ".."
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-    if !name_ok {
+    if !valid_name(name) {
         return Err(format!("project name {name:?} may only contain letters, digits, '_', '-' and '.'"));
     }
     for (key, value) in
@@ -166,7 +196,203 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+/// A dependency or project name: letters, digits, '_', '-' and '.'.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// (scheme, host) of a URL, refusing credentials. `None` if it is not `scheme://host...`.
+pub fn url_parts(url: &str) -> Result<(String, String), String> {
+    let (scheme, rest) = url.split_once("://").ok_or("is not a URL")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("must not contain credentials".into());
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() || url.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("is not a valid URL".into());
+    }
+    Ok((scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
+}
+
+pub fn is_loopback(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}
+
+/// https, or http to this machine only.
+pub fn check_transport(url: &str) -> Result<(), String> {
+    let (scheme, host) = url_parts(url)?;
+    match scheme.as_str() {
+        "https" => Ok(()),
+        "http" if is_loopback(&host) => Ok(()),
+        _ => Err("must use https".into()),
+    }
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn glob_ok(g: &str) -> bool {
+    !g.is_empty()
+        && !g.starts_with('-')
+        && !g.contains('\\')
+        && !g.chars().any(char::is_control)
+        && Path::new(g)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+fn strings(v: Option<&toml::Value>, what: &str) -> Result<Vec<String>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let arr = v.as_array().ok_or(format!("{what} must be a list of strings"))?;
+    arr.iter().map(|x| x.as_str().map(String::from).ok_or(format!("{what} must be a list of strings"))).collect()
+}
+
+fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
+    let bad = |msg: &str| format!("dependency {name:?}: {msg}");
+    if !valid_name(name) {
+        return Err(format!("dependency name {name:?} may only contain letters, digits, '_', '-' and '.'"));
+    }
+    let t = v.as_table().ok_or_else(|| bad("must be a table such as { git = ..., tag = ... }"))?;
+    let get =
+        |k: &str| t.get(k).map(|x| x.as_str().map(String::from).ok_or_else(|| bad(&format!("{k} must be a string"))));
+    let (git, url, sha, tag, rev) = (
+        get("git").transpose()?,
+        get("url").transpose()?,
+        get("sha256").transpose()?,
+        get("tag").transpose()?,
+        get("rev").transpose()?,
+    );
+    let system = t
+        .get("system")
+        .map(|x| x.as_bool().ok_or_else(|| bad("system must be true or false")))
+        .transpose()?
+        .unwrap_or(false);
+    let kinds = [git.is_some(), url.is_some(), system].iter().filter(|b| **b).count();
+    if kinds != 1 {
+        return Err(bad("needs exactly one of git, url or system = true"));
+    }
+    let source = if let Some(g) = git {
+        let (scheme, host) = url_parts(&g).map_err(|e| bad(&format!("git url {e}")))?;
+        let path = g.split_once("://").map_or("", |x| x.1).split_once('/').map_or("", |x| x.1);
+        let parts: Vec<&str> = path.trim_end_matches('/').trim_end_matches(".git").split('/').collect();
+        if scheme != "https" || host != "github.com" || parts.len() != 2 || parts.iter().any(|p| !valid_name(p)) {
+            return Err(bad(
+                "git sources must look like https://github.com/<owner>/<repo>; use url = ... for other hosts",
+            ));
+        }
+        match (&tag, &rev) {
+            (Some(tg), None)
+                if !tg.is_empty()
+                    && !tg.starts_with('-')
+                    && tg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/'))
+                    && !tg.contains("..") => {}
+            (None, Some(r)) if is_hex(r, 40) => {}
+            _ => {
+                return Err(bad(
+                    "git needs either tag = \"...\" or a full 40-character rev, not both, and no branch names",
+                ))
+            }
+        }
+        Source::Git { url: g, tag, rev }
+    } else if let Some(u) = url {
+        check_transport(&u).map_err(|e| bad(&format!("url {e}")))?;
+        let h = sha.ok_or_else(|| bad("url dependencies need sha256 = \"<64 hex>\""))?;
+        if !is_hex(&h, 64) {
+            return Err(bad("sha256 must be 64 hex characters"));
+        }
+        Source::Url { url: u, sha256: h.to_ascii_lowercase() }
+    } else {
+        Source::System
+    };
+    let build = match t.get("build") {
+        None => None,
+        Some(b) => {
+            let bt = b.as_table().ok_or_else(|| bad("build must be a table"))?;
+            let spec = BuildSpec {
+                sources: strings(bt.get("sources"), "build.sources").map_err(|e| bad(&e))?,
+                include: strings(bt.get("include"), "build.include").map_err(|e| bad(&e))?,
+                std: bt.get("std").and_then(|x| x.as_str()).map(String::from),
+            };
+            if let Some(g) = spec.sources.iter().chain(&spec.include).find(|g| !glob_ok(g)) {
+                return Err(bad(&format!("build path {g:?} must stay inside the library's folder")));
+            }
+            Some(spec)
+        }
+    };
+    Ok(Dependency { name: name.to_string(), source, build })
+}
+
+fn parse_table(t: &toml::Table) -> Result<Vec<Dependency>, String> {
+    t.iter().map(|(k, v)| parse_dependency(k, v)).collect()
+}
+
+#[allow(dead_code)] // used by `cforge add` (stage 2, task 9)
+fn to_value(d: &Dependency) -> toml::Value {
+    let mut t = toml::Table::new();
+    match &d.source {
+        Source::Git { url, tag, rev } => {
+            t.insert("git".into(), url.clone().into());
+            if let Some(x) = tag {
+                t.insert("tag".into(), x.clone().into());
+            }
+            if let Some(x) = rev {
+                t.insert("rev".into(), x.clone().into());
+            }
+        }
+        Source::Url { url, sha256 } => {
+            t.insert("url".into(), url.clone().into());
+            t.insert("sha256".into(), sha256.clone().into());
+        }
+        Source::System => {
+            t.insert("system".into(), true.into());
+        }
+    }
+    if let Some(b) = &d.build {
+        let mut bt = toml::Table::new();
+        let list = |v: &[String]| toml::Value::Array(v.iter().cloned().map(toml::Value::String).collect());
+        if !b.sources.is_empty() {
+            bt.insert("sources".into(), list(&b.sources));
+        }
+        if !b.include.is_empty() {
+            bt.insert("include".into(), list(&b.include));
+        }
+        if let Some(s) = &b.std {
+            bt.insert("std".into(), s.clone().into());
+        }
+        t.insert("build".into(), bt.into());
+    }
+    t.into()
+}
+
 impl Manifest {
+    pub fn dependencies(&self) -> Result<Vec<Dependency>, String> {
+        parse_table(&self.dependencies)
+    }
+    pub fn dev_dependencies(&self) -> Result<Vec<Dependency>, String> {
+        parse_table(&self.dev_dependencies)
+    }
+    #[allow(dead_code)] // used by `cforge add` (stage 2, task 9)
+    pub fn add_dependency(&mut self, dev: bool, d: &Dependency) {
+        let table = if dev { &mut self.dev_dependencies } else { &mut self.dependencies };
+        table.insert(d.name.clone(), to_value(d));
+    }
+    #[allow(dead_code)] // used by `cforge remove` (stage 2, task 9)
+    pub fn remove_dependency(&mut self, name: &str) -> bool {
+        let a = self.dependencies.remove(name).is_some();
+        let b = self.dev_dependencies.remove(name).is_some();
+        a || b
+    }
+
     pub fn new(name: &str, lang: Lang, kind: Kind, standard: Option<&str>) -> Manifest {
         Manifest {
             project: Project {
@@ -193,6 +419,124 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manifest_with(deps: &str) -> Result<Manifest, String> {
+        let d = temp(&format!("deps{}", deps.len()));
+        std::fs::write(
+            d.join("cforge.toml"),
+            format!("[project]\nname = \"demo\"\nlanguage = \"c\"\nkind = \"bin\"\n\n[dependencies]\n{deps}\n"),
+        )
+        .unwrap();
+        load(&d)
+    }
+
+    const H64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn dependency_entries_parse_all_three_kinds() {
+        let m = manifest_with(&format!(
+            "fmt = {{ git = \"https://github.com/fmtlib/fmt\", tag = \"10.2.1\" }}\nzlib = {{ url = \"https://x.test/z.tar.gz\", sha256 = \"{H64}\" }}\nsqlite3 = {{ system = true }}\n"
+        ))
+        .unwrap();
+        let deps = m.dependencies().unwrap();
+        let get = |n: &str| deps.iter().find(|d| d.name == n).unwrap().source.clone();
+        assert!(matches!(get("fmt"), Source::Git { tag: Some(t), .. } if t == "10.2.1"));
+        assert!(matches!(get("zlib"), Source::Url { sha256, .. } if sha256 == H64));
+        assert_eq!(get("sqlite3"), Source::System);
+    }
+
+    #[test]
+    fn dependency_needs_exactly_one_source() {
+        for bad in [
+            "a = {}",
+            "a = { git = \"https://github.com/o/r\", tag = \"1\", url = \"https://x.test/a\", sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" }",
+            "a = { system = true, git = \"https://github.com/o/r\", tag = \"1\" }",
+        ] {
+            assert!(manifest_with(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn git_dependency_needs_a_tag_or_a_40_hex_rev_and_a_github_url() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        for bad in [
+            "a = { git = \"https://github.com/o/r\" }".to_string(),
+            format!("a = {{ git = \"https://github.com/o/r\", tag = \"1\", rev = \"{rev}\" }}"),
+            "a = { git = \"https://github.com/o/r\", rev = \"main\" }".to_string(),
+            "a = { git = \"https://example.com/o/r\", tag = \"1\" }".to_string(),
+            "a = { git = \"https://github.com/o/r\", tag = \"-x\" }".to_string(),
+        ] {
+            assert!(manifest_with(&bad).is_err(), "{bad}");
+        }
+        assert!(manifest_with(&format!("a = {{ git = \"https://github.com/o/r.git\", rev = \"{rev}\" }}")).is_ok());
+    }
+
+    #[test]
+    fn url_dependency_needs_https_and_a_64_hex_sha256() {
+        for bad in [
+            format!("a = {{ url = \"http://example.com/a.tgz\", sha256 = \"{H64}\" }}"),
+            "a = { url = \"https://example.com/a.tgz\", sha256 = \"abc\" }".to_string(),
+            format!("a = {{ url = \"https://u:p@example.com/a.tgz\", sha256 = \"{H64}\" }}"),
+            "a = { url = \"https://example.com/a.tgz\" }".to_string(),
+        ] {
+            assert!(manifest_with(&bad).is_err(), "{bad}");
+        }
+        assert!(manifest_with(&format!("a = {{ url = \"http://127.0.0.1:8080/a.tgz\", sha256 = \"{H64}\" }}")).is_ok());
+    }
+
+    #[test]
+    fn dependency_names_and_build_globs_are_validated() {
+        for bad in [
+            "\"-x\" = { system = true }",
+            "\"a b\" = { system = true }",
+            "\"../x\" = { system = true }",
+            "demo = { system = true }",
+        ] {
+            assert!(manifest_with(bad).is_err(), "{bad}");
+        }
+        for bad in ["sources = [\"../x.c\"]", "sources = [\"/etc/x.c\"]", "include = [\"..\"]", "sources = [\"-x.c\"]"]
+        {
+            let text = format!("z = {{ url = \"https://x.test/z\", sha256 = \"{H64}\", build = {{ {bad} }} }}");
+            assert!(manifest_with(&text).is_err(), "{bad}");
+        }
+        let ok = format!("z = {{ url = \"https://x.test/z\", sha256 = \"{H64}\", build = {{ sources = [\"src/*.c\"], include = [\".\"] }} }}");
+        assert!(manifest_with(&ok).is_ok());
+    }
+
+    #[test]
+    fn add_and_remove_round_trip_through_the_file() {
+        let d = temp("addrem");
+        let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+        let dep = Dependency {
+            name: "zlib".into(),
+            source: Source::Url { url: "https://x.test/z.tar.gz".into(), sha256: H64.into() },
+            build: Some(BuildSpec { sources: vec!["*.c".into()], include: vec![".".into()], std: None }),
+        };
+        m.add_dependency(false, &dep);
+        m.save(&d).unwrap();
+        let back = load(&d).unwrap();
+        assert_eq!(back.dependencies().unwrap(), vec![dep]);
+        let mut back = back;
+        assert!(back.remove_dependency("zlib"));
+        assert!(!back.remove_dependency("zlib"));
+    }
+
+    #[test]
+    fn same_name_in_dependencies_and_dev_dependencies_is_an_error() {
+        let d = temp("dup");
+        std::fs::write(
+            d.join("cforge.toml"),
+            "[project]\nname = \"demo\"\nlanguage = \"c\"\nkind = \"bin\"\n[dependencies]\nm = { system = true }\n[dev-dependencies]\nm = { system = true }\n",
+        )
+        .unwrap();
+        assert!(load(&d).is_err());
+    }
+
+    #[test]
+    fn dependency_error_does_not_echo_control_characters() {
+        let e = manifest_with("a = { url = \"https://x.test/\\u001b[31m\", sha256 = \"zz\" }").unwrap_err();
+        assert!(!e.chars().any(char::is_control), "{e:?}");
+    }
 
     #[test]
     fn link_libraries_must_be_plain_names() {
@@ -282,7 +626,7 @@ mod tests {
         let d = temp("deps");
         std::fs::write(
             d.join("cforge.toml"),
-            "[project]\nname = \"x\"\nlanguage = \"c\"\nkind = \"bin\"\n[dependencies]\nzlib = { url = \"u\", sha256 = \"h\" }\n",
+            "[project]\nname = \"x\"\nlanguage = \"c\"\nkind = \"bin\"\n[dependencies]\nzlib = { url = \"https://x.test/z.tgz\", sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" }\n",
         )
         .unwrap();
         let m = load(&d).unwrap();
