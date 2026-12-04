@@ -2,7 +2,7 @@
 use super::plan::{self, Plan, Step, StepKind};
 use super::state::State;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -121,15 +121,26 @@ fn remove_stale(obj_dir: &Path, root: &Path, plan: &Plan) {
     }
 }
 
-fn first_link(dir: &Path) -> Option<PathBuf> {
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        let t = e.file_type().ok()?;
-        if t.is_symlink() || (t.is_dir() && first_link(&p).is_some()) {
-            return if t.is_symlink() { Some(p) } else { first_link(&p) };
-        }
+/// cforge never makes links, so one in the build folder is a trap. Anything
+/// that cannot be inspected counts as unsafe too.
+fn check_no_links(dir: &Path) -> Result<(), String> {
+    let refuse = |p: &Path| format!("{} is a link; refusing to build through it (delete it to continue)", p.display());
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(refuse(dir));
     }
-    None
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        check_no_links(&e.path())?;
+    }
+    Ok(())
 }
 
 /// Loads the project in `root`, plans and runs it.
@@ -155,14 +166,11 @@ pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(
             return Err(refuse(&dir));
         }
     }
+    // Objects, the state file and outputs would be written through a link.
+    check_no_links(&root.join(&m.paths.build))?;
     std::fs::create_dir_all(&mode_dir).map_err(|e| format!("{}: {e}", mode_dir.display()))?;
     if outside(&mode_dir) {
         return Err(refuse(&mode_dir));
-    }
-    // cforge never makes links, so one anywhere in here is a trap: objects,
-    // the state file or outputs would be written through it.
-    if let Some(l) = first_link(&mode_dir) {
-        return Err(format!("{} is a link; refusing to build through it (delete it to continue)", l.display()));
     }
     // Cleaned against the plan *with* tests, so a build that skips them does
     // not throw their objects away; if that plan cannot be made, clean nothing.
@@ -285,6 +293,33 @@ mod tests {
             let e = build(&root, &opts(), Some(1)).unwrap_err();
             assert!(e.contains("link"), "{link}: {e}");
             assert_eq!(std::fs::read_to_string(victim.join("keep.o")).unwrap(), "mine", "{link}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_folder_that_is_a_link_inside_the_project_is_refused() {
+        let Some(root) = project("inlink", &[("src/main.c", MAIN)]) else { return };
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("build")).unwrap();
+        let e = build(&root, &opts(), Some(1)).unwrap_err();
+        assert!(e.contains("is a link"), "{e}");
+        assert_eq!(std::fs::read_dir(root.join("elsewhere")).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_build_subfolder_stops_the_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(root) = project("unreadable", &[("src/main.c", MAIN)]) else { return };
+        let sub = root.join("build/debug/obj");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&sub).is_ok(); // running as root ignores modes
+        let r = build(&root, &opts(), Some(1));
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            assert!(r.is_err(), "a folder cforge cannot inspect must not be built into");
         }
     }
 
