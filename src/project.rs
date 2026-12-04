@@ -119,7 +119,19 @@ pub enum GitOutcome {
     GitMissing,
 }
 
-/// `git init` in `dir` plus a .gitignore that lists `build/`. Nothing is
+/// The .gitignore line for the build folder: anchored to the project, with
+/// every character git would read as pattern syntax escaped, so it names this
+/// folder and nothing else. A name that cannot be written safely is an error.
+fn gitignore_line(build: &str) -> Result<String, String> {
+    if build.is_empty() || build.chars().any(char::is_control) {
+        return Err(format!("the build folder {build:?} cannot be written to a .gitignore"));
+    }
+    let escaped: String =
+        build.chars().flat_map(|c| if "\\*?[]!# ".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+    Ok(format!("/{escaped}/\n"))
+}
+
+/// `git init` in `dir` plus a .gitignore that lists the build folder. Nothing is
 /// created when `dir` is already inside a repository (no nested repos), and
 /// an existing .gitignore is never overwritten.
 pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
@@ -127,6 +139,7 @@ pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
     if !platform::command_exists("git") {
         return Ok(GitOutcome::GitMissing);
     }
+    let ignore = gitignore_line(build)?; // before anything is created
     let inside = Command::new("git").args(["rev-parse", "--is-inside-work-tree"]).current_dir(dir).output();
     // Any successful answer ("true", or "false" inside a .git folder or a bare
     // repo) means a repository is already here. A failure is what a folder
@@ -139,10 +152,7 @@ pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
     if !out.status.success() {
         return Err(format!("git init failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    // The name becomes a .gitignore line: anything that would act as syntax
-    // rather than a folder name falls back to the default.
-    let plain = !build.is_empty() && !build.starts_with(['!', '#']) && !build.chars().any(char::is_control);
-    platform::write_new(&dir.join(".gitignore"), &format!("{}/\n", if plain { build } else { "build" }));
+    platform::write_new(&dir.join(".gitignore"), &ignore);
     Ok(GitOutcome::Created)
 }
 
@@ -331,7 +341,7 @@ mod tests {
         platform::in_scratch_dir("gitinit", || {
             assert_eq!(git_init(Path::new("."), "build").unwrap(), GitOutcome::Created);
             assert!(Path::new(".git").exists());
-            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "build/\n");
+            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "/build/\n");
         });
     }
 
@@ -374,15 +384,27 @@ mod tests {
     }
 
     #[test]
-    fn gitignore_never_gets_a_line_that_is_not_just_the_build_folder() {
+    fn the_build_folder_is_written_to_gitignore_literally() {
+        assert_eq!(gitignore_line("build").unwrap(), "/build/\n");
+        assert_eq!(gitignore_line("out/debug").unwrap(), "/out/debug/\n");
+        // Characters git would read as syntax are escaped, so the line still
+        // names exactly this folder and nothing else.
+        assert_eq!(gitignore_line("!src").unwrap(), "/\\!src/\n");
+        assert_eq!(gitignore_line("#c").unwrap(), "/\\#c/\n");
+        assert_eq!(gitignore_line("a b*[x]?").unwrap(), "/a\\ b\\*\\[x\\]\\?/\n");
+        for bad in ["", "x\n!src", "a\rb"] {
+            assert!(gitignore_line(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn git_init_with_an_unusable_build_name_makes_no_repo() {
         if !platform::command_exists("git") {
             return;
         }
-        for evil in ["x\n!src", "!src", "#c", "a\rb"] {
-            platform::in_scratch_dir("gitevil", || {
-                git_init(Path::new("."), evil).unwrap();
-                assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "build/\n", "{evil:?}");
-            });
-        }
+        platform::in_scratch_dir("gitbad", || {
+            assert!(git_init(Path::new("."), "x\n!src").is_err());
+            assert!(!Path::new(".git").exists(), "nothing should be created for an unusable name");
+        });
     }
 }

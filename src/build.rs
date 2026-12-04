@@ -172,12 +172,15 @@ fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
 }
 
 /// Deletes one mode's folder; true if there was one.
-/// Refuses (false) when the folder resolves outside the project, as it does
-/// when `build` is a link to somewhere else.
+/// Refuses (false) when the folder resolves outside the project (`build` is a
+/// link elsewhere), is itself a link, or was not made by cforge.
 pub fn remove_mode(root: &Path, build: &str, mode: Profile) -> bool {
     let dir = root.join(build).join(mode.dir_name());
     let inside = fs::canonicalize(&dir).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(d, r)| d.starts_with(r));
-    inside && dir.is_dir() && fs::remove_dir_all(dir).is_ok()
+    // Only a real folder cforge made (it holds the engine's state file): with
+    // build = "src" in the manifest, a source folder named debug must survive.
+    let ours = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) && dir.join(".cforge-state").is_file();
+    inside && ours && fs::remove_dir_all(dir).is_ok()
 }
 
 pub fn clean_cmd(all: bool) {
@@ -236,11 +239,35 @@ mod tests {
         for m in ["debug", "release"] {
             fs::create_dir_all(root.join("build").join(m)).unwrap();
             fs::write(root.join("build").join(m).join("x"), "").unwrap();
+            fs::write(root.join("build").join(m).join(".cforge-state"), "").unwrap();
         }
         assert!(remove_mode(&root, "build", Profile::Debug));
         assert!(!root.join("build/debug").exists());
         assert!(root.join("build/release/x").exists());
         assert!(!remove_mode(&root, "build", Profile::Debug), "nothing left to remove");
+    }
+
+    #[test]
+    fn clean_only_deletes_folders_cforge_made() {
+        // A manifest with build = "src" must not let `clean` delete src/debug.
+        let root = scratch("notmine");
+        fs::create_dir_all(root.join("src/debug")).unwrap();
+        fs::write(root.join("src/debug/mine.c"), "int x;").unwrap();
+        assert!(!remove_mode(&root, "src", Profile::Debug));
+        assert!(root.join("src/debug/mine.c").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_will_not_delete_a_mode_folder_that_is_a_link() {
+        let root = scratch("modelink");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join(".cforge-state"), "").unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("build/debug")).unwrap();
+        assert!(!remove_mode(&root, "build", Profile::Debug));
+        assert!(elsewhere.join(".cforge-state").exists());
     }
 
     #[cfg(unix)]

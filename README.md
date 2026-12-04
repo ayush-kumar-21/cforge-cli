@@ -1,9 +1,11 @@
 # cforge
 
-**A build tool for C, C++, and Objective-C projects that works like `cargo`.**
+**One tool that builds your C and C++ projects, the way `uv` does for Python.**
 
-Create a project, build it, run it — three commands, no `CMakeLists.txt` to
-write, no CMake flags to memorize:
+Create a project, build it, run it, test it. cforge is a single program: it runs
+your system's compiler itself, rebuilds only what changed, and keeps a small
+`cforge.toml` and a `cforge.lock` next to your code. There is no CMake, no
+Makefile, and nothing to configure first.
 
 ```sh
 cforge new myapp --lang cpp --template console-app
@@ -12,11 +14,6 @@ cforge build
 cforge run myapp
 ```
 
-Under the hood, cforge generates and drives an ordinary CMake project. Nothing
-is locked in: anything that already works with CMake still works, and the
-generated `CMakeLists.txt` is a normal file you can read, edit, or take with
-you. cforge is a friendlier layer on top of CMake, not a replacement for it.
-
 ---
 
 ## Contents
@@ -24,10 +21,12 @@ you. cforge is a friendlier layer on top of CMake, not a replacement for it.
 - [Requirements](#requirements)
 - [Install](#install)
 - [Your first project](#your-first-project)
+- [cforge.toml](#cforgetoml)
 - [Everyday commands](#everyday-commands)
 - [Project templates](#project-templates)
-- [Adding to an existing project](#adding-to-an-existing-project)
-- [Adding libraries](#adding-libraries)
+- [Language standard](#language-standard)
+- [Git](#git)
+- [Moving an older project](#moving-an-older-project)
 - [Updating and uninstalling](#updating-and-uninstalling)
 - [Troubleshooting](#troubleshooting)
 - [Platform notes](#platform-notes)
@@ -36,24 +35,20 @@ you. cforge is a friendlier layer on top of CMake, not a replacement for it.
 
 ## Requirements
 
-**Nothing but a terminal.** cforge installs what it needs — a C/C++ compiler,
-CMake, Ninja on Windows, a package manager — the first time a command actually
-needs it. You do not have to set up a toolchain by hand first.
+**Nothing but a terminal.** If your machine has no C/C++ compiler, cforge
+installs one the first time a command needs it.
 
-| Platform | C / C++ | Objective-C / Objective-C++ |
-|---|---|---|
-| macOS (Apple Silicon & Intel) | Yes | Yes |
-| Linux (any distro) | Yes | No — macOS only |
-| Windows 10/11 | Yes — native binary, no WSL, MSYS2, or bash needed | No — macOS only |
+| Platform | Support |
+|---|---|
+| macOS (Apple Silicon & Intel) | Yes |
+| Linux (any distro) | Yes |
+| Windows 10/11 | Yes, as a native binary; no WSL or MSYS2 needed |
 
-**Languages**: C, C++, Objective-C, and Objective-C++. A new project is
-single-language (C by default); use `--lang` to enable more. There is also a
-`new-rust-app` shortcut that hands off to `cargo` — cforge does not build Rust
-projects, it just gets you started the same way.
+**Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
+and the Rust starter from older versions are not in this one.
 
-**Objective-C and Objective-C++ require macOS.** They are Apple platform
-languages, and cforge treats them that way: on Linux and Windows they are
-rejected up front rather than half-working. C and C++ build everywhere.
+**Not here yet:** libraries (`add`, `lock`, `sync`), `install` and `package`.
+cforge says so if you run them. They are the next stages of the rewrite.
 
 ---
 
@@ -92,229 +87,151 @@ cforge --help      # the full command list
 
 ## Your first project
 
-### 1. Create the project
-
 ```sh
-cforge new myapp
+cforge new hello --lang cpp --template console-app
+cd hello
+cforge build          # compiles in parallel, only what changed
+cforge run hello -- greet World
+cforge test           # runs every program under tests/
 ```
 
-Run from a terminal with nothing else typed, `cforge new` prompts you —
-npm-create-style: pick a language, then a starter template from an arrow-key
-menu. A project is always one language; the menu is single-select.
+You get this:
 
 ```
-? Select a language ›
-❯ c
-  cpp
-  obj_c
-  obj_cpp
-
-? Select a starter template ›
-  none — bare project, no starter files
-❯ console-app
-  library
-  header-only-library
-  tested-app
-  network-service
+hello/
+  cforge.toml        the project: name, language, standard, kind
+  cforge.lock        exact versions of libraries (empty until you add some)
+  src/hello/         your code
+  include/           public headers
+  tests/             one folder per test program
+  build/debug/       output (build/release with --release)
 ```
 
-Prefer to skip the prompts? Name what you want, and only what you leave out
-is asked for:
+Already have a folder of source files? `cd` into it and run `cforge init`.
 
-```sh
-cforge new myapp --lang cpp --template console-app
-cd myapp
+---
+
+## cforge.toml
+
+```toml
+[project]
+name = "hello"
+version = "0.1.0"
+language = "cpp"        # c | cpp
+standard = "c++17"
+kind = "bin"            # bin | lib | header-only
+
+[toolchain]             # optional compiler pin: c = "gcc", cxx = "clang++"
+
+[paths]                 # the defaults; change a folder name here
+src = "src"
+include = "include"
+tests = "tests"
+build = "build"
+
+[dependencies]          # libraries arrive in the next stage
 ```
 
-Either way you get a `myapp/` directory containing a small working
-command-line program, a generated `CMakeLists.txt`, and the source layout
-cforge expects. You do not need to edit any build files to get going.
+How a project is built:
 
-### 2. Build it
-
-```sh
-cforge build
-```
-
-There is no separate configure step — `cforge build` configures CMake the first
-time and reuses that configuration afterwards.
-
-### 3. Run it
-
-```sh
-cforge run myapp
-```
-
-The target name is the name of your app. To pass arguments to your program
-rather than to cforge, put them after `--`:
-
-```sh
-cforge run myapp -- greet world
-```
-
-That is the whole loop: **edit source, `cforge build`, `cforge run`.**
-
-### Starting from an empty project instead
-
-If you would rather write everything yourself, name the language and choose
-`none` in the template menu:
-
-```sh
-cforge new myapp --lang c     # single-language C project
-cforge new myapp --lang cpp   # or C++
-cd myapp
-```
-
-(In a script or CI — anywhere without a terminal to prompt on — there is no
-menu: you get a bare project, in C unless `--lang` says otherwise.)
-
-You get a `CMakeLists.txt` plus a `src/` directory — every language defaults
-to the same one, since a project is a single language — and `include/` for
-headers. Drop a file with a `main()` into `src/` and it becomes a build
-target automatically:
-
-```sh
-echo 'int main(){return 0;}' > src/hello.c
-cforge build
-cforge run hello              # target name = the file name, minus extension
-```
-
-A subdirectory of source files (`src/myapp/main.cpp`, `src/myapp/util.cpp`)
-builds into one executable named after that directory, so multi-file programs
-need no configuration either.
-
-Already have a directory of source files? Run `cforge init` inside it to set up
-cforge in place instead of creating a new project.
+- `kind = "bin"`: everything under `src/` is one program named after the
+  project. `src/bin/<name>.c` (or a folder `src/bin/<name>/`) makes extra
+  programs.
+- `kind = "lib"`: everything under `src/` becomes a static library.
+- `kind = "header-only"`: nothing to compile; examples go in `src/bin/`.
+- Each folder under `tests/` is one test program. A test passes when it exits
+  with 0. Files named `main.*` in `src/` are left out when linking tests, so a
+  test can have its own `main`.
 
 ---
 
 ## Everyday commands
 
-Run `cforge --help` for the full list, or `cforge <command> -h` for details on
-any one command. The [manual](MANUAL.md) documents every command, option, and
-project file in full.
-
 | Command | What it does |
 |---|---|
-| `cforge build [target]` | Build everything, or just one target |
-| `cforge run <target> [-- args]` | Build and run a target |
-| `cforge test [filter]` | Build and run tests through CTest |
-| `cforge clean [--all]` | Clean the current mode's outputs (`--all` deletes the whole build folder) |
-| `cforge generate <name>` | Add a file, or `--template library` for a library, to the project |
-| `cforge add <library>` | Install and link a library |
-| `cforge info` | Show the project's languages, standards, and libraries |
-| `cforge doctor` | Diagnose your compiler and toolchain setup |
-| `cforge fmt` / `cforge lint` | Run clang-format / clang-tidy |
-| `cforge install` / `cforge package` | CMake install step / CPack packaging |
+| `cforge new <name>` | Create a project folder |
+| `cforge init` | Start a project in the current folder |
+| `cforge build [--release]` | Build everything (debug by default) |
+| `cforge run <target> [-- args]` | Build and run a program |
+| `cforge test [filter]` | Build and run the test programs |
+| `cforge clean [--all]` | Remove this mode's output (`--all`: every mode) |
+| `cforge std <value>` | Set the language standard |
+| `cforge doctor` | Check the compiler and the project's standard |
+| `cforge toolchain use <lang> <compiler>` | Pin the compiler for this project |
+| `cforge fmt` / `cforge lint` | clang-format / clang-tidy over your sources |
+| `cforge compdb` | Write `compile_commands.json` for editors |
+| `cforge info` | Show the project |
 
-Builds are **debug** by default; add `--release` for an optimized build. Each
-mode has its own folder (`build/debug`, `build/release`), so pass the same flag
-to `test`, `install`, and `package`.
+`cforge --help` lists everything; `cforge <command> -h` explains one command.
 
-Other useful global options: `--jobs <n>` (default: all CPU cores),
-`--verbose`, `--quiet`, `--dry-run`.
-
-### Project layout
-
-```
-myapp/
-├── src/myapp/            app or library code
-├── include/myapp/        public headers  (#include "myapp/<file>.h")
-├── tests/myapp_test/     tests (created by the tested-app template)
-└── build/debug/          build output; release builds go to build/release/
-```
-
-New projects compile with warnings on (`-Wall -Wextra -Wpedantic`, or `/W4`
-with MSVC). Warnings don't stop the build.
+**Speed:** cforge asks the compiler which headers each file uses, so editing one
+header rebuilds only the files that include it. On a 14-core Mac, a clean build
+of a 22-file C++ project takes about 0.75 s (4.9 s on one core) and a build with
+nothing changed takes 0.02 s.
 
 ---
 
 ## Project templates
 
-Every language implements the same five templates, each written in that
-language's own idioms — not one language's template stamped out with a
-different file extension.
+`cforge new <name> --template <t>` writes a small, working starter program, in
+C or C++. All of them build without warnings and need no libraries.
 
-| Template | What you get |
+| Template | You get |
 |---|---|
-| `console-app` | A small command-dispatcher app with `greet` and `version` subcommands |
-| `library` | A compiled library — `--lib-type static` (default) or `shared` |
-| `header-only-library` | A header-only library, no separate build step to link |
-| `tested-app` | An app plus a test program under `tests/`, run by `cforge test` |
+| `console-app` | A command-line app with a tiny command dispatcher |
+| `library` | A static library with a public header in `include/` |
+| `header-only-library` | A header-only library and an example program |
+| `tested-app` | An app and a test program in `tests/` |
 | `network-service` | A minimal TCP echo server |
 
-```sh
-cforge new myapp --lang c                  # arrow-key menu of templates
-cforge new myapp --lang cpp --template console-app
-cforge new mylib --lang cpp --template library --lib-type shared
-cforge new-rust-app myapp                  # hands off to cargo new
-```
-
-Older names still work, so existing scripts don't need changes:
-
-| Preferred | Also accepted |
-|---|---|
-| `console-app` | `cli` |
-| `library` | `lib` |
-| `header-only-library` | `header-lib` |
-| `tested-app` | `test` |
-| `network-service` | `server` |
-| `new <name> --lang <lang>` | `new-c-app`, `new-cpp-app`, `new-objc-app`, `new-objcpp-app` |
-| `fmt` | `format` |
-| `--release` | `--profile release` |
+Run `cforge new <name>` in a terminal without `--lang` or `--template` and cforge
+shows a menu. In a script it uses C++ and no template. The older template names
+(`cli`, `lib`, `header-lib`, `test`, `server`) still work.
 
 ---
 
-## Adding to an existing project
-
-`cforge generate` adds to a project that already exists, rather than
-scaffolding a whole new one.
-
-**A single file**, the default:
+## Language standard
 
 ```sh
-cforge generate binarySearch --lang cpp
+cforge new app --lang cpp --std c++20   # choose it when you create the project
+cforge std c++23                        # change it later (written to cforge.toml)
+cforge build --std c++14                # for this one build only
+cforge std list                         # which ones your compiler supports
 ```
 
-**A library, or any other template**, with `--template` — the same five
-templates from the table above, reused against the current project instead
-of a fresh one:
-
-```sh
-cforge generate mylib --template library
-```
-
-`--lang` is optional on both forms: when the project has exactly one
-language enabled — the usual case, since a project is single-language by
-default — cforge infers it. Pass `--lang` explicitly if the project enables
-more than one.
-
-This is different from `cforge add`, just below: `generate` creates a new
-first-party file or library *in* your project; `add` installs and links a
-third-party library from your OS package manager.
+C: `c89 c99 c11 c17 c23`. C++: `c++11 c++14 c++17 c++20 c++23`. Without a choice,
+projects use `c17` or `c++17`.
 
 ---
 
-## Adding libraries
+## Git
+
+`new` and `init` do not create a git repository. Ask for one with `--git`:
 
 ```sh
-cforge add sqlite3
+cforge new app --git
 ```
 
-cforge installs the library through your platform's package manager and links
-it into the build — Homebrew, apt, dnf, pacman, zypper, or apk plus pkg-config
-on macOS and Linux; vcpkg on Windows, set up automatically the first time.
+That runs `git init` and writes a `.gitignore` that lists the build folder. Inside an
+existing repository it does nothing, so you never get one repository nested in
+another.
 
-Related commands: `cforge list` (linked libraries), `cforge remove <lib>`,
-`cforge search <name>`, `cforge deps show` (resolved package names),
-`cforge deps sync` (reinstall from the pinned `deps.lock`).
+---
 
-> **When a library name does not resolve**: the name you pass has to match both
-> the package manager's name and the pkg-config/vcpkg module name, and those
-> sometimes differ. OpenSSL, for instance, is `libssl-dev` on apt,
-> `openssl-devel` on dnf, and plain `openssl` on Homebrew, pacman, and vcpkg.
-> If a build cannot find a library, look up the real package name for your
-> platform and edit `libs.txt` in your project.
+## Moving an older project
+
+Projects made by an older cforge (with `langs.txt`, `libs.txt` and a generated
+`CMakeLists.txt`) are converted with:
+
+```sh
+cforge migrate
+```
+
+It writes `cforge.toml` and `cforge.lock`, tells you anything that now works
+differently (for example, every file in `src/` is one program; use `src/bin/`
+for more), and lists the old files you can delete. It deletes nothing itself.
+A hand-written `CMakeLists.txt` can't be converted, and cforge no longer builds
+CMake projects.
 
 ---
 
@@ -335,37 +252,31 @@ macOS/Linux, `.\uninstall.ps1` on Windows.
 
 ## Troubleshooting
 
-**Start with `cforge doctor`.** It checks your compilers, CMake, and pinned
-language standards, and reports what is missing or misconfigured.
+**Start with `cforge doctor`.** It checks the compiler and that it supports the
+project's standard.
 
 | Symptom | Try this |
 |---|---|
 | `cforge: command not found` after installing | Open a new terminal window so the PATH change takes effect |
-| A build cannot find a library you added | Check the real package name for your platform, then fix `libs.txt` (see [Adding libraries](#adding-libraries)) |
+| `no cforge.toml` | Run `cforge init` here, or `cforge migrate` for an older project |
 | Stale or confusing build errors | `cforge clean --all`, then `cforge build` |
 | Wrong compiler being used | `cforge toolchain list`, then `cforge toolchain use <lang> <compiler>` |
-| Editor or language server sees no include paths | `cforge compdb` writes `compile_commands.json` |
+| The standard isn't supported | `cforge std list` shows what your compiler accepts |
+| Editor sees no include paths | `cforge compdb` writes `compile_commands.json` |
 
-Add `--verbose` (or `-vv` to echo every command cforge runs) to any command to
-see what is happening underneath. The [manual](MANUAL.md#troubleshooting) has a
-longer troubleshooting table.
+Add `--verbose` (or `-vv` to echo every command) to see what is happening.
 
 ---
 
 ## Platform notes
 
-- **Compilers:** Clang on macOS, GCC on Linux and Windows, falling back to the
-  other if it's missing. Set `CC`/`CXX`, or use `cforge toolchain use`, to pick
-  another. On a Windows machine with no compiler, cforge installs GCC (WinLibs)
-  through `winget` (LLVM if that fails), with `ninja` as the build backend.
-  MSVC and a multi-gigabyte Visual Studio install aren't needed.
-- **Objective-C is macOS-only.** cforge never asks CMake for an Objective-C
-  compiler off macOS, so plain C/C++ projects configure cleanly everywhere,
-  and `cforge new --lang obj_c` fails immediately with a clear message rather
-  than producing a project that cannot build.
-- **Everything else installs itself.** A package manager, a C/C++ compiler,
-  CMake, Ninja on Windows — cforge sets these up the first time a command needs
-  them.
+- **Compilers:** GCC by default on Linux and Windows, Clang on macOS. If one is
+  missing, cforge falls back to the other. Set `CC`/`CXX`, or use
+  `cforge toolchain use`, to choose another. `CFLAGS`/`CXXFLAGS` are added to every
+  compile. With no compiler at all, cforge installs one (WinLibs GCC through
+  `winget` on Windows, falling back to LLVM).
+- **MSVC (`cl`)** isn't supported yet.
+- **Libraries** are the next stage; until then use only the standard library.
 
 ---
 
