@@ -33,7 +33,6 @@ impl Lock {
     }
 }
 
-#[allow(dead_code)] // wired up by the dependency tasks (stage 2, tasks 5-9)
 impl Lock {
     pub fn get(&self, name: &str) -> Option<&Locked> {
         self.package.iter().find(|p| p.name == name)

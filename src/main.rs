@@ -1,6 +1,7 @@
 mod build;
 mod codetools;
 mod color;
+mod depcmd;
 mod deps;
 mod doctor;
 mod engine;
@@ -244,6 +245,35 @@ fn unavailable(cmd: &str, why: &str) -> ! {
     die(&format!("'{cmd}' is {why}"))
 }
 
+/// `add`, `remove`, `lock`, `sync`, `update` and `tree`.
+fn dependency_command(cmd: &str, args: &[String]) {
+    use deps::Cache;
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let f = flags::get();
+    let cache = Cache::standard();
+    if f.dry_run && cmd != "tree" {
+        platform::status(&format!("+ cforge {cmd} (dry run: nothing is fetched or written)"));
+        return;
+    }
+    let result = match cmd {
+        "add" => match depcmd::parse_add(args) {
+            Ok((d, dev)) => depcmd::add(&root, &cache, d, dev),
+            Err(e) => usage_error(&e),
+        },
+        "remove" => match args {
+            [name] => depcmd::remove(&root, name),
+            _ => usage_error("usage: cforge remove <name>"),
+        },
+        "lock" => depcmd::lock(&root, &cache),
+        "update" => depcmd::update(&root, &cache, args),
+        "sync" => depcmd::sync(&root, &cache, f.mode()),
+        _ => depcmd::tree(&root, &cache).map(|t| println!("{t}")),
+    };
+    if let Err(e) = result {
+        die(&e);
+    }
+}
+
 fn die(msg: &str) -> ! {
     eprintln!("{} {msg}", color::red_err("error:"));
     std::process::exit(1);
@@ -347,9 +377,11 @@ fn main() {
         "install" | "package" | "bindings" => {
             unavailable(cmd, "not available yet in this version (it is coming back without CMake)")
         }
-        "add" | "remove" | "list" | "search" | "deps" | "lock" | "sync" | "update" => {
-            unavailable(cmd, "not available yet in this version (libraries are the next stage)")
-        }
+        "list" | "search" | "deps" => unavailable(
+            cmd,
+            "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",
+        ),
+        "add" | "remove" | "lock" | "sync" | "update" | "tree" => dependency_command(cmd, args),
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),

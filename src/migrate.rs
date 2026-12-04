@@ -93,10 +93,17 @@ pub fn migrate(dir: &Path) -> Result<Migrated, String> {
     m.paths.include = headers;
     m.paths.tests = tests;
     m.paths.build = build;
-    for lib in lines(dir, "libs.txt") {
+    let libs = lines(dir, "libs.txt");
+    for lib in &libs {
         let mut dep = toml::Table::new();
         dep.insert("system".into(), toml::Value::Boolean(true));
-        m.dependencies.insert(lib, toml::Value::Table(dep));
+        m.dependencies.insert(lib.clone(), toml::Value::Table(dep));
+    }
+    if !libs.is_empty() {
+        notes.push(format!(
+            "libs.txt became system libraries ({}): cforge looks for them on this machine; review them, or use 'cforge add <name> --git/--url' to build one from source",
+            libs.join(", ")
+        ));
     }
     let project = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     for line in lines(dir, "toolchain.txt") {
@@ -184,6 +191,11 @@ mod tests {
         assert_eq!((m.paths.tests.as_str(), m.paths.build.as_str()), ("t", "out"));
         assert!(m.dependencies.contains_key("openssl") && m.dependencies.contains_key("sqlite3"));
         assert!(d.join("cforge.lock").exists());
+        assert!(
+            r.notes.iter().any(|n| n.contains("openssl") && n.contains("sqlite3") && n.contains("system")),
+            "{:?}",
+            r.notes
+        );
         for f in ["CMakeLists.txt", "langs.txt", "libs.txt", ".cforge.toml", "deps.lock"] {
             assert!(r.deletable.contains(&f.to_string()), "{f} not listed");
             assert!(d.join(f).exists(), "{f} must not be deleted");

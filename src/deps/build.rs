@@ -450,13 +450,12 @@ mod tests {
     struct Fx {
         cache: Cache,
         server: Server,
-        root: PathBuf,
     }
 
     fn fixture(label: &str) -> Fx {
         let server = Server::start();
         let root = temp(label);
-        Fx { cache: Cache::at(&root.join("cache")), server, root }
+        Fx { cache: Cache::at(&root.join("cache")), server }
     }
 
     impl Fx {

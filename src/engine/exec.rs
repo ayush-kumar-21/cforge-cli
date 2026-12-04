@@ -160,17 +160,8 @@ pub fn build_in(
     cache: &crate::deps::Cache,
     policy: crate::deps::Policy,
 ) -> Result<(Plan, Summary), String> {
-    use crate::deps;
     let m = crate::manifest::load(root)?;
-    let mut lock = deps::lock_for_build(cache, &m, root, opts.tests, policy)?;
-    let before = lock.clone();
-    let built = deps::build::build_all(cache, &m, opts.mode, opts.tests, &mut lock)?;
-    if lock != before {
-        if policy != deps::Policy::Update {
-            return Err("cforge.lock is out of date (a library needs one it does not list); run `cforge lock`".into());
-        }
-        lock.save(root)?;
-    }
+    let built = crate::deps::prepare_build(cache, &m, root, opts.mode, opts.tests, policy)?;
     build_manifest(root, &m, opts, jobs, &plan::Extras { deps: built, ..Default::default() })
 }
 

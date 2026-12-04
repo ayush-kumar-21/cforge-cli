@@ -82,6 +82,7 @@ pub fn download(url: &str, direct: bool) -> Result<Vec<u8>, String> {
     download_inner(url, &LIMITS, direct && names_internal_address(url))
 }
 
+#[cfg(test)]
 pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
     download_inner(url, limits, names_internal_address(url))
 }

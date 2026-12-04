@@ -1,12 +1,10 @@
 //! Libraries: fetch, verify, extract, build and cache dependency sources.
-#![allow(dead_code)] // wired up by tasks 6-9
 use crate::lockfile::{Lock, Locked};
 use crate::manifest::{Dependency, Manifest, Source};
 use std::path::{Path, PathBuf};
 
 pub mod archive;
 pub mod build;
-#[allow(dead_code)] // wired up by tasks 5-9
 pub mod fetch;
 pub mod system;
 #[cfg(test)]
@@ -49,7 +47,6 @@ impl Policy {
 }
 
 pub struct Fetched {
-    pub name: String,
     pub dir: PathBuf,
     pub locked: Locked,
     /// The hash the lock had before, when this fetch changed it.
@@ -79,6 +76,7 @@ impl Cache {
     pub fn standard() -> Cache {
         Cache { root: cache_root(), github_base: None, offline: false, trust_all_hosts: false }
     }
+    #[cfg(test)]
     pub fn at(root: &Path) -> Cache {
         Cache { root: root.to_path_buf(), github_base: None, offline: false, trust_all_hosts: cfg!(test) }
     }
@@ -180,7 +178,7 @@ pub fn resolve_one(
         let locked =
             Locked { name: d.name.clone(), source: "system".into(), resolved: "system".into(), hash: "system".into() };
         lock.upsert(locked.clone());
-        return Ok(Fetched { name: d.name.clone(), dir: PathBuf::new(), locked, previous: None });
+        return Ok(Fetched { dir: PathBuf::new(), locked, previous: None });
     }
     cache.ensure_dirs()?;
     let (source, resolved) = match &d.source {
@@ -217,7 +215,7 @@ pub fn resolve_one(
     let previous = lock.get(&d.name).map(|l| l.hash.clone()).filter(|old| *old != got);
     let locked = Locked { name: d.name.clone(), source, resolved, hash: got };
     lock.upsert(locked.clone());
-    Ok(Fetched { name: d.name.clone(), dir, locked, previous })
+    Ok(Fetched { dir, locked, previous })
 }
 
 /// Brings `cforge.lock` up to date with the manifest: fetches what the lock
@@ -273,6 +271,28 @@ pub fn lock_for_build(cache: &Cache, m: &Manifest, root: &Path, tests: bool, pol
         return Err("cforge.lock is out of date with cforge.toml; run `cforge lock` (or drop --locked/--frozen)".into());
     }
     Ok(lock)
+}
+
+/// Locks and builds every library a build needs (see `lock_for_build`),
+/// saving the lock when it learned something and `policy` allows writing.
+pub fn prepare_build(
+    cache: &Cache,
+    m: &Manifest,
+    root: &Path,
+    mode: crate::flags::Profile,
+    tests: bool,
+    policy: Policy,
+) -> Result<Vec<build::Built>, String> {
+    let mut lock = lock_for_build(cache, m, root, tests, policy)?;
+    let before = lock.clone();
+    let built = build::build_all(cache, m, mode, tests, &mut lock)?;
+    if lock != before {
+        if policy != Policy::Update {
+            return Err("cforge.lock is out of date (a library needs one it does not list); run `cforge lock`".into());
+        }
+        lock.save(root)?;
+    }
+    Ok(built)
 }
 
 #[cfg(test)]

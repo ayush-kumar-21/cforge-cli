@@ -149,17 +149,17 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
     Ok(m)
 }
 
-fn validate_dependencies(m: &Manifest) -> Result<(), String> {
-    let all: Vec<Dependency> = m.dependencies()?.into_iter().chain(m.dev_dependencies()?).collect();
-    for (i, d) in all.iter().enumerate() {
+pub fn validate_dependencies(m: &Manifest) -> Result<(), String> {
+    let (normal, dev) = (m.dependencies()?, m.dev_dependencies()?);
+    for d in normal.iter().chain(&dev) {
         if d.name == m.project.name {
             return Err(format!("dependency {:?} has the same name as the project", d.name));
         }
-        if all[..i].iter().any(|o| o.name == d.name) {
-            return Err(format!("dependency {:?} is listed twice", d.name));
-        }
     }
-    Ok(())
+    match normal.iter().find(|d| dev.iter().any(|o| o.name == d.name)) {
+        Some(d) => Err(format!("dependency {:?} is in both [dependencies] and [dev-dependencies]; keep one", d.name)),
+        None => Ok(()),
+    }
 }
 
 /// A folder setting is one relative path of plain names: not empty, no "..",
@@ -412,7 +412,6 @@ fn parse_table(t: &toml::Table) -> Result<Vec<Dependency>, String> {
     t.iter().map(|(k, v)| parse_dependency(k, v)).collect()
 }
 
-#[allow(dead_code)] // used by `cforge add` (stage 2, task 9)
 fn to_value(d: &Dependency) -> toml::Value {
     let mut t = toml::Table::new();
     match &d.source {
@@ -457,12 +456,10 @@ impl Manifest {
     pub fn dev_dependencies(&self) -> Result<Vec<Dependency>, String> {
         parse_table(&self.dev_dependencies)
     }
-    #[allow(dead_code)] // used by `cforge add` (stage 2, task 9)
     pub fn add_dependency(&mut self, dev: bool, d: &Dependency) {
         let table = if dev { &mut self.dev_dependencies } else { &mut self.dependencies };
         table.insert(d.name.clone(), to_value(d));
     }
-    #[allow(dead_code)] // used by `cforge remove` (stage 2, task 9)
     pub fn remove_dependency(&mut self, name: &str) -> bool {
         let a = self.dependencies.remove(name).is_some();
         let b = self.dev_dependencies.remove(name).is_some();
