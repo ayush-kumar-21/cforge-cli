@@ -1,27 +1,25 @@
 //! `cforge toolchain list|install|use|default|remove`.
 //!
-//! `toolchain.txt` holds `<lang>=<compiler>` lines. Unlike the bash version
-//! (which only recorded the mapping), `use` here actually reconfigures the
-//! build: `build::configure` reads this file and passes
-//! `-DCMAKE_C_COMPILER=<compiler>` / `-DCMAKE_CXX_COMPILER=<compiler>` to
-//! cmake for c/cpp entries.
+//! A project's compiler pin lives in `cforge.toml` under `[toolchain]`
+//! (`c = "gcc"`, `cxx = "clang++"`); `toolchain use` writes it.
 use crate::color;
-use crate::platform::{self, command_exists, ensure_pkg_manager, install_pkg, os, run_or_die, Os, PkgManager};
-use crate::project::validate_lang;
+use crate::manifest::{self, Manifest};
+use crate::platform::{self, ensure_pkg_manager, install_pkg, os, run_or_die, Os, PkgManager};
+use crate::project::parse_lang;
 use std::fs;
 use std::path::Path;
 
-const TOOLCHAIN_FILE: &str = "toolchain.txt";
-
-pub fn read_toolchain_file() -> Vec<(String, String)> {
-    fs::read_to_string(TOOLCHAIN_FILE)
-        .map(|s| s.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
-        .unwrap_or_default()
+fn load_here() -> Manifest {
+    manifest::load(Path::new(".")).unwrap_or_else(|e| {
+        eprintln!("Error: {e}\n  Run 'cforge init' to start a project here.");
+        std::process::exit(1);
+    })
 }
 
-fn write_toolchain_file(entries: &[(String, String)]) {
-    let content: String = entries.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    platform::write_file(Path::new(TOOLCHAIN_FILE), &content);
+/// The pins in this project's manifest as `(lang, compiler)`; none without one.
+fn pins() -> Vec<(&'static str, String)> {
+    let Ok(m) = manifest::load(Path::new(".")) else { return Vec::new() };
+    [("c", m.toolchain.c), ("cpp", m.toolchain.cxx)].into_iter().filter_map(|(l, v)| Some((l, v?))).collect()
 }
 
 /// A pin may be a name looked up on PATH, or an absolute path outside the
@@ -44,10 +42,10 @@ pub fn is_safe_pin(pin: &str, project: &Path) -> bool {
 /// The compiler pinned for a cforge language ("c"/"cpp"), or `None` for the
 /// platform default.
 pub fn compiler_for(lang: &str) -> Option<String> {
-    let pin = read_toolchain_file().into_iter().find(|(k, _)| k == lang).map(|(_, v)| v)?;
+    let pin = pins().into_iter().find(|(k, _)| *k == lang).map(|(_, v)| v)?;
     let project = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
     if !is_safe_pin(&pin, &project) {
-        eprintln!("Error: {TOOLCHAIN_FILE} pins {lang} to '{pin}', which isn't allowed: it has arguments, is a relative path, or is inside this project.");
+        eprintln!("Error: cforge.toml [toolchain] pins {lang} to '{pin}', which isn't allowed: it has arguments, is a relative path, or is inside this project.");
         eprintln!("  Use a compiler name or a path outside the project, or run 'cforge toolchain default'.");
         std::process::exit(1);
     }
@@ -68,10 +66,10 @@ pub fn list() {
         let xcode = platform::run_capture("xcode-select", &["-p"]).unwrap_or_else(|| "not found".to_string());
         println!("xcode-select: {xcode}");
     }
-    let entries = read_toolchain_file();
+    let entries = pins();
     if !entries.is_empty() {
         println!();
-        println!("project overrides ({TOOLCHAIN_FILE}):");
+        println!("project overrides (cforge.toml [toolchain]):");
         for (k, v) in entries {
             println!("  {k}={v}");
         }
@@ -88,26 +86,6 @@ pub fn ensure_compiler_selected() {
     if crate::flags::get().verbose > 0 {
         platform::status(&format!("Compiler: {} / {}", platform::c_compiler(), platform::cxx_compiler()));
     }
-}
-
-fn install_objc_macos(wait: bool) {
-    let has_clt = platform::run_capture("xcode-select", &["-p"]).is_some() && command_exists("clang");
-    if has_clt {
-        platform::status("apple-clang already installed.");
-        return;
-    }
-
-    platform::status("Command Line Tools not found; launching the installer...");
-    run_or_die("xcode-select", &["--install"], "failed to launch the Command Line Tools installer");
-
-    if !wait {
-        platform::status("A GUI installer was launched. Complete it, then re-run this command.");
-        std::process::exit(4);
-    }
-    if crate::flags::get().dry_run {
-        return;
-    }
-    platform::wait_for_xcode_clt();
 }
 
 fn install_native(lang: &str, compiler: Option<&str>, version: Option<&str>) {
@@ -143,9 +121,7 @@ fn install_native(lang: &str, compiler: Option<&str>, version: Option<&str>) {
         other => crate::usage_error(&format!("unknown --compiler '{other}'")),
     }
 
-    let mut entries: Vec<(String, String)> = read_toolchain_file().into_iter().filter(|(k, _)| k != lang).collect();
-    entries.push((lang.to_string(), compiler.to_string()));
-    write_toolchain_file(&entries);
+    set_pin(lang, Some(compiler));
     platform::status(&format!("installed {compiler} for {lang}"));
 }
 
@@ -170,43 +146,42 @@ pub fn resolve_binary(lang: &str, family: &str) -> String {
     }
 }
 
-pub fn install(lang: &str, compiler: Option<&str>, version: Option<&str>, wait: bool) {
-    validate_lang(lang);
-    match lang {
-        // validate_lang already exited if this is not macOS: obj_c/obj_cpp
-        // are Unsupported everywhere else, so there is no second branch.
-        "obj_c" | "obj_cpp" => {
-            if compiler.is_some() {
-                eprintln!("Error: --compiler is not valid for {lang}");
-                eprintln!("  Objective-C requires apple-clang; it is the only toolchain that");
-                eprintln!("  links Foundation and AppKit. Homebrew gcc provides gobjc but");
-                eprintln!("  cannot link Apple frameworks.");
-                std::process::exit(2);
-            }
-            install_objc_macos(wait);
-        }
-        "c" | "cpp" => install_native(lang, compiler, version),
-        _ => unreachable!("validate_lang already rejected anything else"),
+pub fn install(lang: &str, compiler: Option<&str>, version: Option<&str>) {
+    parse_lang(lang);
+    install_native(lang, compiler, version);
+}
+
+/// Sets (or clears) the `[toolchain]` pin for `lang` ("c" or "cpp").
+fn set_pin(lang: &str, compiler: Option<&str>) {
+    let mut m = load_here();
+    let value = compiler.map(str::to_string);
+    match parse_lang(lang) {
+        manifest::Lang::C => m.toolchain.c = value,
+        manifest::Lang::Cpp => m.toolchain.cxx = value,
+    }
+    if !crate::flags::get().dry_run {
+        m.save(Path::new(".")).unwrap_or_else(|e| {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        });
     }
 }
 
 pub fn use_compiler(lang: &str, compiler: &str) {
-    validate_lang(lang);
-    let mut entries: Vec<(String, String)> = read_toolchain_file().into_iter().filter(|(k, _)| k != lang).collect();
-    entries.push((lang.to_string(), compiler.to_string()));
-    write_toolchain_file(&entries);
+    set_pin(lang, Some(compiler));
     platform::status(&format!("toolchain for {lang} set to {compiler} (applied on the next 'cforge build')"));
 }
 
 pub fn default_toolchain() {
-    if Path::new(TOOLCHAIN_FILE).exists() {
-        if crate::flags::get().dry_run {
-            println!("+ rm {TOOLCHAIN_FILE}");
-        } else {
-            fs::remove_file(TOOLCHAIN_FILE).ok();
-        }
+    let mut m = load_here();
+    m.toolchain = manifest::Toolchain::default();
+    if !crate::flags::get().dry_run {
+        m.save(Path::new(".")).unwrap_or_else(|e| {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        });
     }
-    platform::status("toolchain mappings reset to system defaults.");
+    platform::status("toolchain pins reset to system defaults.");
 }
 
 /// The bash version's `toolchain remove` was a bare package-manager
@@ -214,8 +189,8 @@ pub fn default_toolchain() {
 /// one configured for a language — this refuses that case instead of
 /// silently leaving a project unbuildable.
 pub fn remove(compiler: &str) {
-    let entries = read_toolchain_file();
-    let still_needed: Vec<&str> = entries.iter().filter(|(_, v)| v == compiler).map(|(k, _)| k.as_str()).collect();
+    let entries = pins();
+    let still_needed: Vec<&str> = entries.iter().filter(|(_, v)| v == compiler).map(|(k, _)| *k).collect();
     if !still_needed.is_empty() {
         eprintln!(
             "Error: '{compiler}' is still configured for: {} (run 'cforge toolchain use <lang> <other-compiler>' first, or 'cforge toolchain default' to reset).",
@@ -242,16 +217,23 @@ pub fn remove(compiler: &str) {
 mod tests {
     use super::*;
 
+    fn new_project_here() {
+        Manifest::new("t", manifest::Lang::C, manifest::Kind::Bin, None).save(Path::new(".")).unwrap();
+    }
+
     #[test]
     fn compiler_for_reads_back_use_compiler() {
         crate::platform::in_scratch_dir("use", || {
+            new_project_here();
             use_compiler("c", "gcc");
             assert_eq!(compiler_for("c"), Some("gcc".to_string()));
             assert_eq!(compiler_for("cpp"), None);
+            default_toolchain();
+            assert_eq!(compiler_for("c"), None);
         });
     }
 
-    /// toolchain.txt comes with the project, and even `doctor` runs the
+    /// cforge.toml comes with the project, and even `doctor` runs the
     /// compiler it names, so it must not point at a program in the project.
     #[test]
     fn pins_cannot_point_at_a_program_inside_the_project() {
@@ -284,12 +266,12 @@ mod tests {
     }
 
     #[test]
-    fn use_compiler_replaces_existing_entry_for_same_lang() {
+    fn use_compiler_replaces_existing_pin_for_same_lang() {
         crate::platform::in_scratch_dir("replace", || {
+            new_project_here();
             use_compiler("c", "gcc");
             use_compiler("c", "clang");
-            let entries = read_toolchain_file();
-            assert_eq!(entries.iter().filter(|(k, _)| k == "c").count(), 1);
+            assert_eq!(pins().len(), 1);
             assert_eq!(compiler_for("c"), Some("clang".to_string()));
         });
     }

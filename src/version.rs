@@ -6,14 +6,6 @@ fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s)
 }
 
-fn print_cmake_line() {
-    let version = run_capture("cmake", &["--version"])
-        .map(|out| first_line(&out).trim_start_matches("cmake version ").to_string())
-        .unwrap_or_else(|| "not found".to_string());
-    let path = command_path("cmake").map(|p| p.display().to_string()).unwrap_or_default();
-    println!("cmake      {version:<10} {path}");
-}
-
 fn print_compiler_line() {
     let compiler = c_compiler();
     let version = crate::platform::compiler_version(&compiler)
@@ -49,7 +41,6 @@ fn print_sdk_line() {
 pub fn print(verbose: bool) -> ! {
     println!("cforge {VERSION}");
     if verbose {
-        print_cmake_line();
         print_compiler_line();
         print_platform_line();
         print_sdk_line();

@@ -1,38 +1,23 @@
-//! `cforge new-<lang>-app <name> --template <template>` (or `cforge new
-//! <name> --lang <lang> --template <template>`) — scaffolds a real,
-//! working multi-file starter program into the project, as an app
-//! directory (see cmake.rs's `add_lang_apps` / build.rs's
-//! `TargetFile::is_app`): several source files linked into one
-//! executable, not one-file-one-executable like a plain `cforge generate`.
+//! `cforge new <name> --template <template>` scaffolds a real, working
+//! multi-file starter program into a new project, in C or C++.
 //!
-//! Every one of cforge's CMake languages (c, cpp, obj_c, obj_cpp) gets its
-//! own native implementation of the same five real-world categories
-//! (cookiecutter-cpp-lib/-app, cmake-init, etc. all ship these): an app
+//! The five templates are the usual real-world categories: an app
 //! (console-app), a compiled library (library), a header-only library
-//! (header-only-library), a unit-tested app (tested-app), and a minimal
-//! network app (network-service) — see the
-//! `c`/`cpp`/`objc`/`objcpp` submodules. `rust` is separate: cforge
-//! doesn't build Rust via CMake, `new-rust-app` just hands off to cargo,
-//! so its templates use cargo/crates.io idioms instead (clap, std::net,
-//! `#[inline]`, cargo's own test harness).
+//! (header-only-library), a unit-tested app (tested-app) and a minimal
+//! network app (network-service).
 //!
-//! The C-family templates are deliberately dependency-free (no `cforge
-//! add` needed first) so `cforge build` works out of the box on
-//! macOS/Linux/Windows — a template that fails to build on a fresh machine
-//! defeats the point.
+//! They are deliberately dependency-free (no `cforge add` needed first) so
+//! `cforge build` works out of the box on macOS/Linux/Windows — a template
+//! that fails to build on a fresh machine defeats the point.
 mod c;
 mod cpp;
-mod objc;
-mod objcpp;
-pub mod rust;
 
-use crate::config::Config;
+use crate::manifest::{Kind, Lang, Paths};
 use crate::platform;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 pub const TEMPLATES: &[&str] = &["console-app", "library", "header-only-library", "tested-app", "network-service"];
-pub const LIB_TYPES: &[&str] = &["static", "shared"];
 
 /// Pre-0.2 names, still accepted so existing scripts keep working.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -55,9 +40,21 @@ pub fn validate_template(name: &str) -> &'static str {
     })
 }
 
+/// `--lib-type static` still parses; shared libraries are not built yet.
 pub fn validate_lib_type(kind: &str) {
-    if !LIB_TYPES.contains(&kind) {
-        crate::usage_error(&format!("unknown --lib-type '{kind}' (expected: {})", LIB_TYPES.join("|")));
+    match kind {
+        "static" => {}
+        "shared" => crate::usage_error("shared libraries are not supported yet; libraries are built static"),
+        other => crate::usage_error(&format!("unknown --lib-type '{other}' (expected: static)")),
+    }
+}
+
+/// What kind of project a template makes.
+pub fn kind_for(template: &str) -> Kind {
+    match template {
+        "library" => Kind::Lib,
+        "header-only-library" => Kind::HeaderOnly,
+        _ => Kind::Bin,
     }
 }
 
@@ -74,16 +71,13 @@ fn scaffold_files(dir: &Path, files: &[(&str, &str)]) {
 
 /// include/<name>/: a project's public headers get their own folder, so
 /// they're included as "<name>/<file>.h" and can't collide with others.
-fn public_header_dir(cfg: &Config, project_name: &str) -> PathBuf {
-    Path::new(&cfg.paths.headers).join(project_name)
+fn public_header_dir(cfg: &Paths, project_name: &str) -> PathBuf {
+    Path::new(&cfg.include).join(project_name)
 }
 
-/// Where `<name>_test` goes: tests/, or beside the sources for a project
-/// whose CMakeLists.txt predates it.
-fn test_dir(cfg: &Config, lang: &str, project_name: &str) -> PathBuf {
-    let supported = std::fs::read_to_string("CMakeLists.txt").map_or(true, |s| crate::cmake::supports_tests_dir(&s));
-    let root = if supported { &cfg.paths.tests } else { cfg.src_dir(lang) };
-    Path::new(root).join(format!("{project_name}_test"))
+/// tests/<name>_test/: where the tested-app template's test program goes.
+fn test_dir(cfg: &Paths, project_name: &str) -> PathBuf {
+    Path::new(&cfg.tests).join(format!("{project_name}_test"))
 }
 
 fn make_dir(dir: &Path) {
@@ -93,93 +87,48 @@ fn make_dir(dir: &Path) {
     });
 }
 
-/// Arrow-key language picker for a bare `cforge new <name>` (no --lang, no
-/// --template): the npm-create-style flow `new-<lang>-app` already has,
-/// minus the language being fixed by which command you typed — here it's
-/// also a menu. Single-select only, matching cforge's one-language-per-
-/// project model; there is no multi-select variant of this prompt.
-///
-/// Options come from `all_langs()`, so the menu is exactly the languages
-/// this platform can build — obj_c/obj_cpp only appear where
-/// `objc_capable_platform()` is true. Rust is deliberately absent: cforge
-/// doesn't build Rust projects itself, `new-rust-app` is a separate,
-/// non-CMake path.
-///
-/// Same gating as `prompt_template` below: never blocks where nothing could
-/// answer (no tty, --quiet, --dry-run) — `None` means "fall back to the
-/// existing default", same as a cancelled prompt.
+/// Arrow-key picker for `cforge new`/`init` when no language was given.
+/// Never blocks where nothing could answer (no tty, --quiet, --dry-run) or
+/// on Esc/Ctrl+C: `None` means "use the default" (C++).
 pub fn prompt_language() -> Option<String> {
     let flags = crate::flags::get();
-    let interactive = std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run;
-    if !interactive {
+    if !(std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run) {
         return None;
     }
-    let langs = crate::project::all_langs();
+    let langs = ["c", "cpp"];
     let idx =
-        dialoguer::Select::new().with_prompt("Select a language").items(langs).default(0).interact_opt().ok()??;
+        dialoguer::Select::new().with_prompt("Select a language").items(langs).default(1).interact_opt().ok()??;
     Some(langs[idx].to_string())
 }
 
-/// Arrow-key template picker for `cforge new-<lang>-app`: npm-create-style
-/// — the language is picked by which command you ran, then this picks a
-/// template from a menu. Returns (template, lib_type); template is `None`
-/// for "no template" (a bare project, same as omitting --template).
-///
-/// Never blocks where nothing could answer (no tty, --quiet, --dry-run) — falls back to no
-/// template silently. Esc/Ctrl+C during the prompt is treated the same way.
-pub fn prompt_template() -> (Option<String>, String) {
+/// Arrow-key template picker for `cforge new` when no --template was given.
+/// `None` is "no template" (a bare project) — also the answer without a
+/// terminal, under --quiet/--dry-run, or on Esc/Ctrl+C.
+pub fn prompt_template() -> Option<String> {
     let flags = crate::flags::get();
-    let interactive = std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run;
-    if !interactive {
-        return (None, "static".to_string());
+    if !(std::io::stdin().is_terminal() && !flags.quiet && !flags.dry_run) {
+        return None;
     }
-
     let mut items: Vec<&str> = vec!["none — bare project, no starter files"];
     items.extend(TEMPLATES);
-    let Some(idx) = dialoguer::Select::new()
+    let idx = dialoguer::Select::new()
         .with_prompt("Select a starter template")
         .items(&items)
         .default(0)
         .interact_opt()
-        .ok()
-        .flatten()
-    else {
-        return (None, "static".to_string());
-    };
-    if idx == 0 {
-        return (None, "static".to_string());
-    }
-    let template = TEMPLATES[idx - 1].to_string();
-
-    let lib_type = if template == "library" {
-        let k = dialoguer::Select::new()
-            .with_prompt("Library type")
-            .items(LIB_TYPES)
-            .default(0)
-            .interact_opt()
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        LIB_TYPES[k].to_string()
-    } else {
-        "static".to_string()
-    };
-    (Some(template), lib_type)
+        .ok()??;
+    (idx > 0).then(|| TEMPLATES[idx - 1].to_string())
 }
 
-/// Scaffolds `template` into the project for the given language
-/// (c|cpp|obj_c|obj_cpp), enabling that language in langs.txt first —
-/// otherwise a project created with a different `--lang` would get files
-/// that silently never build.
-pub fn scaffold(template: &str, project_name: &str, lib_type: &str, lang: &str) {
-    crate::project::lang_add(&[lang.to_string()]);
-    let cfg = Config::load();
+/// Writes the template's source files into the project in the current folder.
+pub fn scaffold(template: &str, project_name: &str, lang: Lang) {
+    let paths = crate::manifest::load(Path::new(".")).map(|m| m.paths).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
     match lang {
-        "c" => c::scaffold(&cfg, template, project_name, lib_type),
-        "cpp" => cpp::scaffold(&cfg, template, project_name, lib_type),
-        "obj_c" => objc::scaffold(&cfg, template, project_name, lib_type),
-        "obj_cpp" => objcpp::scaffold(&cfg, template, project_name, lib_type),
-        _ => unreachable!("main.rs only calls this for c/cpp/obj_c/obj_cpp"),
+        Lang::C => c::scaffold(&paths, template, project_name),
+        Lang::Cpp => cpp::scaffold(&paths, template, project_name),
     }
 }
 

@@ -126,8 +126,33 @@ pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(
     crate::lockfile::load(root)?;
     let plan = plan::plan(&m, root, opts)?;
     let mode_dir = root.join(&m.paths.build).join(opts.mode.dir_name());
+    // cforge writes and deletes in here, so a link must not lead out of the
+    // project. Checked before anything is created, and again after.
+    let outside = |dir: &Path| {
+        std::fs::symlink_metadata(dir).is_ok()
+            && !std::fs::canonicalize(dir)
+                .ok()
+                .zip(std::fs::canonicalize(root).ok())
+                .is_some_and(|(d, r)| d.starts_with(r))
+    };
+    let refuse = |dir: &Path| {
+        format!("the build folder {} resolves outside the project; refusing to build into it", dir.display())
+    };
+    for dir in [root.join(&m.paths.build), mode_dir.clone()] {
+        if outside(&dir) {
+            return Err(refuse(&dir));
+        }
+    }
     std::fs::create_dir_all(&mode_dir).map_err(|e| format!("{}: {e}", mode_dir.display()))?;
-    remove_stale(&mode_dir.join("obj"), root, &plan);
+    if outside(&mode_dir) {
+        return Err(refuse(&mode_dir));
+    }
+    // Cleaned against the plan *with* tests, so a build that skips them does
+    // not throw their objects away; if that plan cannot be made, clean nothing.
+    let everything = plan::Options { mode: opts.mode, standard: opts.standard.clone(), tests: true };
+    if let Ok(full) = plan::plan(&m, root, &everything) {
+        remove_stale(&mode_dir.join("obj"), root, &full);
+    }
     let flags = crate::flags::get();
     let jobs = jobs
         .or(flags.jobs.map(|j| j as usize))
@@ -239,5 +264,31 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("build/debug/obj/escape")).unwrap();
         build(&root, &opts(), Some(1)).unwrap();
         assert!(outside.join("precious.o").exists(), "cleanup deleted a file outside the project");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_folder_symlinked_outside_the_project_is_refused() {
+        let Some(root) = project("buildlink", &[("src/main.c", MAIN)]) else { return };
+        let outside = std::env::temp_dir().join(format!("cforge_buildlink_out_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("build")).unwrap();
+        let e = build(&root, &opts(), Some(1)).err().expect("build into a link leaving the project must fail");
+        assert!(e.contains("outside the project"), "{e}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "something was written outside");
+    }
+
+    #[test]
+    fn building_without_tests_keeps_the_test_objects() {
+        let Some(root) = project("keeptests", &[("src/main.c", MAIN), ("tests/t_test/t.c", MAIN)]) else { return };
+        let with_tests = plan::Options { tests: true, ..opts() };
+        build(&root, &with_tests, Some(1)).unwrap();
+        let obj = root.join("build/debug/obj/tests/t_test/t.c.o");
+        assert!(obj.exists());
+        build(&root, &opts(), Some(1)).unwrap();
+        assert!(obj.exists(), "a build without tests deleted the test objects");
+        let (_, s) = build(&root, &with_tests, Some(1)).unwrap();
+        assert_eq!(s.ran, 0, "nothing should need rebuilding");
     }
 }

@@ -133,8 +133,9 @@ fn validate_names(m: &Manifest) -> Result<(), String> {
         [("src", &m.paths.src), ("include", &m.paths.include), ("tests", &m.paths.tests), ("build", &m.paths.build)]
     {
         let p = Path::new(value);
-        let climbs = p.components().any(|c| matches!(c, std::path::Component::ParentDir));
-        if value.is_empty() || value.starts_with('-') || p.is_absolute() || climbs {
+        // Plain folder names only: no "..", ".", root or drive prefix.
+        let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if value.is_empty() || value.starts_with('-') || !plain {
             return Err(format!("paths.{key} = '{value}' must be a folder inside the project"));
         }
     }
@@ -253,6 +254,7 @@ mod tests {
             ("build", ""),
             ("include", "-Ievil"),
             ("src", "a/../../b"),
+            ("build", "./build"),
             ("tests", "/etc"),
         ] {
             let d = temp(&format!("path_{}", value.len() + field.len()));

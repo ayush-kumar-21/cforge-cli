@@ -67,7 +67,10 @@ fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
             ));
         }
     }
-    let c = pin.clone().unwrap_or_else(default);
+    let c = match pin {
+        Some(p) => crate::toolchain::resolve_binary(m.project.language.as_str(), p),
+        None => default(),
+    };
     let stem = Path::new(&c).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
     if stem == "cl" {
         return Err("MSVC (cl) is not supported yet; use gcc or clang".to_string());
@@ -110,7 +113,6 @@ fn sources(root: &Path, dir: &Path, skip: Option<&Path>, lang: Lang) -> Result<V
 
 struct Ctx {
     compiler: String,
-    lang: Lang,
     std: String,
     mode: Profile,
     mode_dir: PathBuf,
@@ -163,7 +165,6 @@ pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
     let var = if lang == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
     let mut cx = Ctx {
         compiler: compiler(m, root)?,
-        lang,
         std,
         mode: opts.mode,
         mode_dir: Path::new(&m.paths.build).join(opts.mode.dir_name()),
@@ -212,7 +213,7 @@ pub fn plan(m: &Manifest, root: &Path, opts: &Options) -> Result<Plan, String> {
     // ponytail: extra programs link only their own files (plus the library for
     // kind=lib); sharing the main program's objects needs a library target.
     let mut extra_programs: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    if kind != Kind::HeaderOnly {
+    {
         for entry in sorted_entries(&root.join(&bin_dir)) {
             let rel = bin_dir.join(entry.file_name().unwrap_or_default());
             if entry.is_dir() {
@@ -492,5 +493,13 @@ mod tests {
         let root = tree("ctrl", &["src/main.c", "src/bad\tname.c"]);
         let e = plan(&manifest(Lang::C, Kind::Bin), &root, &opts(Profile::Debug, false)).unwrap_err();
         assert!(e.contains("control character"), "{e}");
+    }
+
+    #[test]
+    fn header_only_builds_examples_under_src_bin() {
+        let root = tree("hoex", &["include/h.h", "src/bin/demo_example/main.c"]);
+        let p = plan(&manifest(Lang::C, Kind::HeaderOnly), &root, &opts(Profile::Debug, false)).unwrap();
+        assert_eq!(count(&p, StepKind::Link), 1);
+        assert!(p.targets.iter().any(|t| t.name == "demo_example" && t.is_bin));
     }
 }

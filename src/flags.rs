@@ -17,14 +17,6 @@ impl Profile {
         }
     }
 
-    pub fn cmake_value(&self) -> &'static str {
-        match self {
-            Profile::Debug => "Debug",
-            Profile::Release => "Release",
-            Profile::RelWithDebInfo => "RelWithDebInfo",
-        }
-    }
-
     /// Folder under the build directory that holds this mode's output.
     pub fn dir_name(&self) -> &'static str {
         match self {

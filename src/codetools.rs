@@ -1,27 +1,21 @@
 //! `cforge format`/`lint`/`compdb`: thin wrappers around clang-format,
 //! clang-tidy, and the same CMake setup `build` uses.
-use crate::config::Config;
 use crate::platform::{self, command_exists, install_pkg};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SOURCE_EXTS: &[&str] = &["c", "cpp", "m", "mm", "h", "hpp"];
+const SOURCE_EXTS: &[&str] = &["c", "cpp", "cc", "cxx", "h", "hpp"];
 
-/// Default roots when no paths are given: the configured source
-/// directories plus the header directory. Reading `.cforge.toml` rather
-/// than hardcoding `C`/`CPP`/... means `cforge format` on a project with a
-/// custom layout formats its files instead of silently finding none.
+/// Default roots when no paths are given: the project's source, header and
+/// test folders from cforge.toml.
 fn default_roots() -> Vec<PathBuf> {
-    let cfg = Config::load();
-    ["c", "cpp", "obj_c", "obj_cpp"]
-        .iter()
-        .map(|l| PathBuf::from(cfg.src_dir(l)))
-        .chain([PathBuf::from(&cfg.paths.headers), PathBuf::from(&cfg.paths.tests)])
-        .collect()
+    match crate::manifest::load(Path::new(".")) {
+        Ok(m) => [m.paths.src, m.paths.include, m.paths.tests].into_iter().map(PathBuf::from).collect(),
+        Err(_) => ["src", "include", "tests"].map(PathBuf::from).to_vec(),
+    }
 }
 
-/// Recursive: app-style targets keep their sources in a subdirectory of
-/// the language dir (`src/mygame/*.cpp`, see cmake.rs's `add_lang_apps`).
+/// Recursive: sources may sit in subfolders of src/.
 fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> =
         if paths.is_empty() { default_roots() } else { paths.iter().map(PathBuf::from).collect() };
@@ -46,19 +40,46 @@ fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     files
 }
 
+/// compile_commands.json for the planned compile steps.
+fn compile_commands_json(root: &Path, plan: &crate::engine::plan::Plan) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let entries: Vec<String> = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind == crate::engine::plan::StepKind::Compile)
+        .map(|s| {
+            let cmd: Vec<String> =
+                s.argv.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect();
+            format!(
+                "  {{\"directory\": \"{}\", \"command\": \"{}\", \"file\": \"{}\"}}",
+                esc(&root.display().to_string()),
+                esc(&cmd.join(" ")),
+                esc(&s.inputs[0].display().to_string())
+            )
+        })
+        .collect();
+    format!("[\n{}\n]\n", entries.join(",\n"))
+}
+
 pub fn compdb() {
-    let build_dir = &Config::load().mode_dir(crate::flags::get().mode());
-    crate::build::configure(build_dir);
-    if crate::flags::get().dry_run {
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let m = crate::manifest::load(&root).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    let f = crate::flags::get();
+    let opts = crate::engine::plan::Options { mode: f.mode(), standard: f.std, tests: true };
+    let plan = crate::engine::plan::plan(&m, &root, &opts).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    if f.dry_run {
         return;
     }
-    let generated = build_dir.join("compile_commands.json");
-    if generated.is_file() {
-        fs::copy(&generated, "compile_commands.json").unwrap_or_else(|e| {
-            eprintln!("Error: could not copy compile_commands.json: {e}");
-            std::process::exit(1);
-        });
-    }
+    fs::write("compile_commands.json", compile_commands_json(&root, &plan)).unwrap_or_else(|e| {
+        eprintln!("Error: could not write compile_commands.json: {e}");
+        std::process::exit(1);
+    });
     platform::status("Wrote compile_commands.json");
 }
 
@@ -108,5 +129,29 @@ pub fn lint(paths: &[String]) {
     }
     if !ok {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::plan::{Plan, Step, StepKind};
+
+    #[test]
+    fn compile_commands_lists_each_compile_step() {
+        let step = Step {
+            kind: StepKind::Compile,
+            output: "build/debug/obj/src/a.c.o".into(),
+            inputs: vec!["src/a.c".into()],
+            argv: vec!["cc".into(), "-c".into(), "src/my file.c".into()],
+            depfile: None,
+        };
+        let link =
+            Step { kind: StepKind::Link, output: "x".into(), inputs: vec![], argv: vec!["cc".into()], depfile: None };
+        let json = compile_commands_json(Path::new("/p"), &Plan { steps: vec![step, link], targets: vec![] });
+        assert!(json.contains("\"file\": \"src/a.c\""), "{json}");
+        assert!(json.contains("\"directory\": \"/p\""), "{json}");
+        assert!(json.contains("\\\"src/my file.c\\\""), "{json}");
+        assert_eq!(json.matches("\"file\"").count(), 1, "link steps are not compile commands");
     }
 }
