@@ -7,6 +7,8 @@ mod deps_lock;
 mod doctor;
 mod ffi;
 mod flags;
+#[allow(dead_code)] // wired in by Task 7
+mod manifest;
 mod packaging;
 mod pkgmgr;
 mod platform;
