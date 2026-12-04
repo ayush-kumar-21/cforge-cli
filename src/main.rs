@@ -1,6 +1,7 @@
 mod build;
 mod codetools;
 mod color;
+mod deps;
 mod doctor;
 mod engine;
 mod flags;
