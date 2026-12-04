@@ -1,188 +1,16 @@
-use crate::cmake::generate_cmakelists;
-use crate::config::Config;
-use crate::platform::{self, os, Os};
-use std::fs;
+//! Starting projects (`new`, `init`), `info`, `generate` and `std`.
+use crate::manifest::{self, Kind, Lang, Manifest};
+use crate::platform;
 use std::path::Path;
 
-const KNOWN_LANGS: &[&str] = &["c", "cpp", "obj_c", "obj_cpp"];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LangCapability {
-    Supported,
-    Unsupported,
-}
-
-/// c/cpp work everywhere; obj_c/obj_cpp are macOS-only. Panics on an
-/// unknown language — callers are expected to have already matched against
-/// `KNOWN_LANGS`.
-///
-/// There used to be a third tier for Linux, where Objective-C nominally
-/// worked through GNUstep. In practice it did not: GNUstep on Linux
-/// compiles with GCC's Objective-C frontend, which predates Objective-C
-/// 2.0 and rejects `@autoreleasepool`, array subscripting, and dot-syntax
-/// — so the templates cforge itself scaffolds could not be built. Pointing
-/// CMake at clang instead fails differently, on GNUstep's headers being
-/// built against GCC's libobjc. Rather than advertise a tier that does not
-/// work, Objective-C is macOS-only and says so up front.
-pub fn lang_capability(lang: &str) -> LangCapability {
-    match lang {
-        "c" | "cpp" => LangCapability::Supported,
-        "obj_c" | "obj_cpp" => match os() {
-            Os::Macos => LangCapability::Supported,
-            _ => LangCapability::Unsupported,
-        },
-        other => unreachable!("lang_capability called with unknown language '{other}'"),
-    }
-}
-
-/// True if this platform can build obj_c/obj_cpp at all — used to gate
-/// source-file discovery and CMakeLists.txt generation, which want a
-/// yes/no rather than a per-language answer.
-pub fn objc_capable_platform() -> bool {
-    os() == Os::Macos
-}
-
-/// Platform-supported languages, used as the default set when nothing is
-/// pinned in langs.txt: every known language on macOS, just c/cpp
-/// everywhere else.
-pub fn all_langs() -> &'static [&'static str] {
-    if objc_capable_platform() {
-        &["c", "cpp", "obj_c", "obj_cpp"]
-    } else {
-        &["c", "cpp"]
-    }
-}
-
-pub fn validate_lang(lang: &str) {
-    if !KNOWN_LANGS.contains(&lang) {
-        crate::usage_error(&format!("unknown language '{lang}' (expected: {})", KNOWN_LANGS.join("|")));
-    }
-    if lang_capability(lang) == LangCapability::Unsupported {
-        eprintln!("Error: {lang} is not supported on this platform.");
-        eprintln!("  Objective-C and Objective-C++ are Apple platform languages and");
-        eprintln!("  require macOS.");
-        eprintln!("  Supported here: c, cpp");
-        std::process::exit(3);
-    }
-}
-
-fn write_langs_file(langs: &[String]) {
-    let content = langs.iter().map(|l| format!("{l}\n")).collect::<String>();
-    platform::write_file(Path::new("langs.txt"), &content);
-}
-
-pub(crate) fn read_langs_file() -> Vec<String> {
-    fs::read_to_string("langs.txt").map(|s| s.lines().map(|l| l.to_string()).collect()).unwrap_or_default()
-}
-
-pub fn lang_add(langs: &[String]) {
-    let mut current = read_langs_file();
-    // No langs.txt yet: seed with platform defaults *before* applying the
-    // requested add, so `lang add <lang>` on a fresh project extends the
-    // default set instead of replacing it with just that one language (a
-    // real regression this fixes — it previously only seeded defaults when
-    // called with no arguments at all).
-    if current.is_empty() {
-        current = all_langs().iter().map(|s| s.to_string()).collect();
-    }
-    for l in langs {
-        validate_lang(l);
-        if !current.contains(l) {
-            current.push(l.clone());
+/// `c` or `cpp`; anything else is a usage error that says what is supported.
+pub fn parse_lang(s: &str) -> Lang {
+    Lang::parse(s).unwrap_or_else(|| {
+        if matches!(s, "obj_c" | "obj_cpp" | "objc" | "objcpp") {
+            crate::usage_error("Objective-C and Objective-C++ are not supported in this version; use c or cpp");
         }
-    }
-    current.sort();
-    current.dedup();
-    write_langs_file(&current);
-    platform::status(&format!("Configured project for: {}", current.join(" ")));
-}
-
-pub fn lang_remove(langs: &[String]) {
-    if langs.is_empty() {
-        crate::usage_error("lang remove requires at least one language");
-    }
-    let mut current = read_langs_file();
-    if current.is_empty() {
-        current = all_langs().iter().map(|s| s.to_string()).collect();
-    }
-    for lang in langs {
-        validate_lang(lang);
-        current.retain(|l| l != lang);
-    }
-    // An empty langs.txt means "no languages pinned", which every reader
-    // (build.rs's enabled_langs, lang_list, info) expands to *all*
-    // platform-supported languages. So removing the last one did the
-    // opposite of what was asked: `cforge lang remove c` on a C-only
-    // project left it building c, cpp, obj_c and obj_cpp. Refuse instead
-    // — the same way `toolchain remove` refuses to strip the last
-    // compiler a language needs.
-    if current.is_empty() {
-        eprintln!(
-            "Error: that would remove every language from the project, which reads as 'no languages pinned' \
-             and builds all of them ({}). Add another language first, or delete langs.txt to opt into that default.",
-            all_langs().join(", ")
-        );
-        std::process::exit(1);
-    }
-    write_langs_file(&current);
-    platform::status(&format!("Configured project for: {}", current.join(" ")));
-}
-
-pub fn lang_list() {
-    let current = read_langs_file();
-    if current.is_empty() {
-        println!("(none pinned — building with all supported languages: {})", all_langs().join(" "));
-    } else {
-        for lang in current {
-            println!("{lang}");
-        }
-    }
-}
-
-/// Resolves the language for `cforge generate`/`cforge new` when --lang was
-/// omitted, by looking at what's already enabled in langs.txt. Only answers
-/// when that's unambiguous — exactly one language enabled — since a project
-/// is always exactly one language at creation; a project with several
-/// languages enabled (grown that way deliberately via `lang add`, after
-/// creation) or none at all (langs.txt missing/empty) both still require
-/// --lang spelled out rather than being guessed at.
-pub fn infer_single_lang() -> String {
-    match read_langs_file().as_slice() {
-        [only] => only.clone(),
-        [] => crate::usage_error(
-            "generate requires --lang <lang> (no languages enabled — run 'cforge lang add <lang>' first, or pass --lang)",
-        ),
-        langs => crate::usage_error(&format!(
-            "generate requires --lang <lang> (multiple languages enabled: {} — pass --lang to pick one)",
-            langs.join(", ")
-        )),
-    }
-}
-
-pub fn generate(name: &str, ext: &str) {
-    if name.is_empty() {
-        crate::usage_error("generate requires a name");
-    }
-    validate_lang(ext);
-    let cfg = Config::load();
-    let (dir, file_ext) = match ext {
-        "c" => (cfg.src_dir("c"), "c"),
-        "cpp" => (cfg.src_dir("cpp"), "cpp"),
-        "obj_c" => (cfg.src_dir("obj_c"), "m"),
-        "obj_cpp" => (cfg.src_dir("obj_cpp"), "mm"),
-        _ => unreachable!("validate_lang already rejected anything else"),
-    };
-    let file = Path::new(dir).join(format!("{name}.{file_ext}"));
-    if file.exists() {
-        eprintln!("Error: {} already exists.", file.display());
-        std::process::exit(1);
-    }
-    platform::create_dir_all(Path::new(dir)).unwrap_or_else(|e| {
-        eprintln!("Error: could not create {dir}: {e}");
-        std::process::exit(1);
-    });
-    platform::write_file(&file, "");
-    platform::status(&format!("Created {}", file.display()));
+        crate::usage_error(&format!("unknown language '{s}' (expected: c|cpp)"))
+    })
 }
 
 fn sanitize_project_name(raw: &str) -> String {
@@ -194,211 +22,389 @@ fn sanitize_project_name(raw: &str) -> String {
     }
 }
 
-/// The project name as `init()` derives it: the current directory's
-/// basename, sanitized. `new_project` passes whatever string the user
-/// typed after `cforge new` (which may be a path like `/tmp/foo` or
-/// `../foo`) — callers that need the *actual* project identifier (e.g.
-/// FFI scaffolding naming its crate/symbols) should use this instead of
-/// that raw argument, since directory name and CLI argument can differ.
+/// The project name: the current directory's basename, sanitized. `new`
+/// takes whatever the user typed (which may be a path like `/tmp/foo`), so
+/// code that needs the real name asks here after entering the folder.
 pub fn current_project_name() -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
-    let dir_name = cwd.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
+    project_name_for(&std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf()))
+}
+
+/// The project name for the folder `dir`: its basename, sanitized.
+pub fn project_name_for(dir: &Path) -> String {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
     sanitize_project_name(&dir_name)
 }
 
-pub fn init() {
-    let cmakelists = Path::new("CMakeLists.txt");
-    if cmakelists.exists() {
-        println!("CMakeLists.txt already exists; skipping.");
+/// The language of the sources already in `src/`, if they are all one.
+pub fn detect_language(root: &Path, src: &str) -> Option<Lang> {
+    let mut files = Vec::new();
+    crate::build::walk_files(&root.join(src), &|_| true, &mut Default::default(), &mut files);
+    let has = |lang: Lang| {
+        files.iter().any(|f| match f.extension().and_then(|e| e.to_str()) {
+            Some("c") => lang == Lang::C,
+            Some("cpp" | "cc" | "cxx") => lang == Lang::Cpp,
+            _ => false,
+        })
+    };
+    match (has(Lang::C), has(Lang::Cpp)) {
+        (true, false) => Some(Lang::C),
+        (false, true) => Some(Lang::Cpp),
+        _ => None,
+    }
+}
+
+/// The manifest for a new project; the standard is checked against the language.
+fn make_manifest(name: &str, lang: Lang, kind: Kind, std: Option<&str>) -> Result<Manifest, String> {
+    if let Some(s) = std {
+        manifest::validate_standard(lang, s)?;
+    }
+    Ok(Manifest::new(name, lang, kind, std))
+}
+
+/// Writes cforge.toml and cforge.lock into the current folder, and makes the
+/// source folders.
+fn write_project(lang: Option<Lang>, kind: Kind, std: Option<&str>) {
+    let root = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    if root.join("cforge.toml").exists() {
+        println!("cforge.toml already exists; skipping.");
         return;
     }
-
-    let project_name = current_project_name();
-
-    platform::write_file(cmakelists, &generate_cmakelists(&project_name));
-    crate::cmake::generate_cforge_config();
-
-    let cfg = Config::load();
-    // Only create directories for languages actually enabled for this
-    // project (langs.txt if it's already been written, else the platform
-    // default set) — not all 4 unconditionally. Otherwise every project on
-    // Windows gets a dead source directory for obj_c/obj_cpp, languages
-    // that can never be built there.
-    let enabled = read_langs_file();
-    let enabled: Vec<&str> =
-        if enabled.is_empty() { all_langs().to_vec() } else { enabled.iter().map(|s| s.as_str()).collect() };
-    let src_dirs = enabled.iter().map(|lang| cfg.src_dir(lang));
-    // The CMakeLists.txt just written builds tests/, so create it too.
-    let dirs = src_dirs.chain([cfg.paths.tests.as_str(), cfg.paths.build.as_str()]);
-    for dir in dirs {
-        platform::create_dir_all(Path::new(dir)).unwrap_or_else(|e| {
-            eprintln!("Error: could not create {dir}: {e}");
-            std::process::exit(1);
-        });
+    let lang = lang
+        .or_else(|| detect_language(&root, "src"))
+        .or_else(|| crate::templates::prompt_language().map(|l| parse_lang(&l)))
+        .unwrap_or(Lang::Cpp);
+    let m = make_manifest(&current_project_name(), lang, kind, std).unwrap_or_else(|e| crate::usage_error(&e));
+    if !crate::flags::get().dry_run {
+        m.save(&root).unwrap_or_else(|e| fail(&e));
+        crate::lockfile::Lock::empty().save(&root).unwrap_or_else(|e| fail(&e));
     }
-    platform::status("Initialized CMakeLists.txt and project directories.");
+    for dir in [&m.paths.src, &m.paths.include] {
+        platform::create_dir_all(Path::new(dir)).unwrap_or_else(|e| fail(&format!("could not create {dir}: {e}")));
+    }
+    platform::status(&format!(
+        "Created cforge.toml ({}, {}) and the project folders.",
+        lang.as_str(),
+        m.project.standard
+    ));
 }
 
-/// `langs` is 0 or 1 elements — `main.rs`'s `--lang` parsing only ever
-/// yields one language now, unlike `lang_add`'s `<lang>...` (used by
-/// `lang add`, where "add to what's there" is the right semantics for a
-/// project growing into more languages after creation). Empty means "no
-/// --lang given", which means "just c" — a project is exactly one language,
-/// and this is where that language is chosen at creation time.
-fn resolve_new_langs(langs: &[String]) -> Vec<String> {
-    let mut explicit: Vec<String> = if langs.is_empty() {
-        vec!["c".to_string()]
-    } else {
-        for l in langs {
-            validate_lang(l);
-        }
-        langs.to_vec()
-    };
-    explicit.sort();
-    explicit.dedup();
-    explicit
+fn fail(msg: &str) -> ! {
+    eprintln!("Error: {msg}");
+    std::process::exit(1);
 }
 
-/// Standards are no longer set here — they always start at whatever
-/// `init()`'s generated CMakeLists.txt defaults to (latest), and `std set`
-/// is the only way to change them, matching the reference doc's `new`
-/// command which takes no standards arguments at all.
-pub fn new_project(name: &str, langs: &[String]) {
+pub fn init(lang: Option<Lang>, kind: Kind, std: Option<&str>) {
+    write_project(lang, kind, std);
+}
+
+pub fn new_project(name: &str, lang: Option<Lang>, kind: Kind, std: Option<&str>) {
     if name.is_empty() {
         crate::usage_error("new requires a project name");
     }
-    platform::create_dir_all(Path::new(name)).unwrap_or_else(|e| {
-        eprintln!("Error: could not create directory '{name}': {e}");
-        std::process::exit(1);
-    });
-    // Under --dry-run, create_dir_all above was a no-op, so `name` doesn't
-    // exist to cd into — the rest of this function runs against the
-    // current directory instead, which is why dry-run paths below print
-    // unprefixed by `name/`.
+    platform::create_dir_all(Path::new(name))
+        .unwrap_or_else(|e| fail(&format!("could not create directory '{name}': {e}")));
+    // Under --dry-run create_dir_all was a no-op, so there is nothing to enter.
     if !crate::flags::get().dry_run {
-        std::env::set_current_dir(name).unwrap_or_else(|e| {
-            eprintln!("Error: could not enter directory '{name}': {e}");
-            std::process::exit(1);
-        });
+        std::env::set_current_dir(name).unwrap_or_else(|e| fail(&format!("could not enter directory '{name}': {e}")));
     }
-
-    // Installs a compiler if there's none, and asks which to use if the
-    // machine has several — so the project is ready to build on exit.
     crate::toolchain::ensure_compiler_selected();
-    let explicit = resolve_new_langs(langs);
-    write_langs_file(&explicit);
-    platform::status(&format!("Configured project for: {}", explicit.join(" ")));
-    // init() reads langs.txt (written above) to decide which source
-    // directories to create.
-    init();
+    write_project(lang, kind, std);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GitOutcome {
+    Created,
+    AlreadyInRepo,
+    GitMissing,
+}
+
+/// The .gitignore line for the build folder: anchored to the project, with
+/// every character git would read as pattern syntax escaped, so it names this
+/// folder and nothing else. A name that cannot be written safely is an error.
+fn gitignore_line(build: &str) -> Result<String, String> {
+    if build.is_empty() || build.chars().any(char::is_control) {
+        return Err(format!("the build folder {build:?} cannot be written to a .gitignore"));
+    }
+    let escaped: String =
+        build.chars().flat_map(|c| if "\\*?[]!# ".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+    Ok(format!("/{escaped}/\n"))
+}
+
+/// `git init` in `dir` plus a .gitignore that lists the build folder. Nothing is
+/// created when `dir` is already inside a repository (no nested repos), and
+/// an existing .gitignore is never overwritten.
+pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
+    use std::process::Command;
+    if !platform::command_exists("git") {
+        return Ok(GitOutcome::GitMissing);
+    }
+    let ignore = gitignore_line(build)?; // before anything is created
+    let inside = Command::new("git").args(["rev-parse", "--is-inside-work-tree"]).current_dir(dir).output();
+    // Any successful answer ("true", or "false" inside a .git folder or a bare
+    // repo) means a repository is already here. A failure is what a folder
+    // outside every repository gives, so it falls through to `git init`.
+    if inside.is_ok_and(|o| o.status.success()) {
+        return Ok(GitOutcome::AlreadyInRepo);
+    }
+    let out =
+        Command::new("git").arg("init").current_dir(dir).output().map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git init failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    platform::write_new(&dir.join(".gitignore"), &ignore);
+    Ok(GitOutcome::Created)
+}
+
+/// What `new --git` / `init --git` do once the project exists.
+pub fn start_repository() {
+    let build = manifest::load(Path::new(".")).map(|m| m.paths.build).unwrap_or_else(|_| "build".to_string());
+    if crate::flags::get().dry_run {
+        println!("+ git init");
+        return;
+    }
+    match git_init(Path::new("."), &build) {
+        Ok(GitOutcome::Created) => platform::status("Created a git repository and a .gitignore."),
+        Ok(GitOutcome::AlreadyInRepo) => platform::status("Already inside a git repository; not creating another."),
+        Ok(GitOutcome::GitMissing) => platform::status("git is not installed, so no repository was created."),
+        Err(e) => fail(&e),
+    }
+}
+
+fn load_here() -> Manifest {
+    manifest::load(Path::new("."))
+        .unwrap_or_else(|e| fail(&format!("{e}\n  Run 'cforge init' to start a project here.")))
 }
 
 pub fn info() {
-    let langs = read_langs_file();
-    let langs_display =
-        if langs.is_empty() { format!("{} (default: all supported)", all_langs().join(" ")) } else { langs.join(" ") };
-    println!("Languages: {langs_display}");
-
-    let cmakelists = Path::new("CMakeLists.txt");
-    if cmakelists.exists() {
-        let std_row = |key: &str, var: &str| {
-            let val = crate::cmake::get_cmake_var(cmakelists, var).unwrap_or_else(|| "(not set)".to_string());
-            println!("  {key:<8} {val}");
-        };
-        println!("Standards:");
-        std_row("c", "CMAKE_C_STANDARD");
-        std_row("cxx", "CMAKE_CXX_STANDARD");
-        if objc_capable_platform() {
-            std_row("objc", "CMAKE_OBJC_STANDARD");
-            std_row("objcpp", "CMAKE_OBJCXX_STANDARD");
+    let m = load_here();
+    let p = &m.project;
+    println!("Project:   {} {}", p.name, p.version);
+    println!("Language:  {} ({})", p.language.as_str(), p.standard);
+    println!(
+        "Kind:      {}",
+        match p.kind {
+            Kind::Bin => "bin",
+            Kind::Lib => "lib",
+            Kind::HeaderOnly => "header-only",
         }
-    } else {
-        println!("Standards: (no CMakeLists.txt — run 'cforge init' first)");
-    }
-
-    let libs = fs::read_to_string("libs.txt")
-        .map(|s| s.lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect::<Vec<_>>())
-        .unwrap_or_default();
-    if libs.is_empty() {
+    );
+    let compiler = match p.language {
+        Lang::C => platform::c_compiler(),
+        Lang::Cpp => platform::cxx_compiler(),
+    };
+    println!("Compiler:  {compiler}");
+    println!(
+        "Folders:   src={} include={} tests={} build={}",
+        m.paths.src, m.paths.include, m.paths.tests, m.paths.build
+    );
+    if m.dependencies.is_empty() {
         println!("Libraries: (none)");
     } else {
-        println!("Libraries: {}", libs.join(" "));
+        println!("Libraries: {}", m.dependencies.keys().cloned().collect::<Vec<_>>().join(" "));
     }
 }
 
-#[cfg(test)]
-mod capability_tests {
-    use super::*;
-
-    /// Locks in the fix for the macOS-only regression: `all_langs()`'s
-    /// obj_c/obj_cpp membership must always agree with
-    /// `objc_capable_platform()`, on whatever host runs this test.
-    #[test]
-    fn all_langs_agrees_with_objc_capability() {
-        assert_eq!(all_langs().contains(&"obj_c"), objc_capable_platform());
-        assert_eq!(all_langs().contains(&"obj_cpp"), objc_capable_platform());
+/// One empty source file in the project's language.
+pub fn generate(name: &str, lang: Option<Lang>) {
+    if name.is_empty() {
+        crate::usage_error("generate requires a name");
     }
-
-    /// c/cpp are always Supported; obj_c/obj_cpp are Supported only on
-    /// macOS.
-    #[test]
-    fn capability_tiers_are_internally_consistent() {
-        assert_eq!(lang_capability("c"), LangCapability::Supported);
-        assert_eq!(lang_capability("cpp"), LangCapability::Supported);
-        assert_eq!(lang_capability("obj_c") == LangCapability::Unsupported, !objc_capable_platform());
-        assert_eq!(lang_capability("obj_cpp") == LangCapability::Unsupported, !objc_capable_platform());
+    let m = load_here();
+    if lang.is_some_and(|l| l != m.project.language) {
+        crate::usage_error(&format!("this project is {}; a project has one language", m.project.language.as_str()));
     }
-
-    /// Pins the rule itself, not just internal agreement: the assertions
-    /// above are all phrased in terms of `objc_capable_platform()`, so they
-    /// would keep passing if it started answering something else entirely.
-    /// This is the one that fails on Linux and Windows CI if Objective-C
-    /// stops being macOS-only.
-    #[test]
-    fn objc_is_macos_only() {
-        assert_eq!(objc_capable_platform(), cfg!(target_os = "macos"));
-
-        let expected = if cfg!(target_os = "macos") { LangCapability::Supported } else { LangCapability::Unsupported };
-        assert_eq!(lang_capability("obj_c"), expected);
-        assert_eq!(lang_capability("obj_cpp"), expected);
-
-        // c/cpp must stay unaffected by the Objective-C rule on every host.
-        assert!(all_langs().contains(&"c"));
-        assert!(all_langs().contains(&"cpp"));
+    let ext = if m.project.language == Lang::C { "c" } else { "cpp" };
+    let file = Path::new(&m.paths.src).join(format!("{name}.{ext}"));
+    if file.exists() {
+        fail(&format!("{} already exists.", file.display()));
     }
+    platform::create_dir_all(Path::new(&m.paths.src)).unwrap_or_else(|e| fail(&e.to_string()));
+    platform::write_file(&file, "");
+    platform::status(&format!("Created {}", file.display()));
+}
 
-    /// `cforge new` with no --lang is single-language (just c), not the
-    /// full platform-supported set — the regression this locks in.
-    #[test]
-    fn no_explicit_lang_defaults_to_c_only() {
-        assert_eq!(resolve_new_langs(&[]), vec!["c".to_string()]);
+/// Old `std set <c|cxx> <year|latest>` values, as a manifest standard.
+fn standard_from_old(lang: Lang, key: &str, value: &str) -> Result<String, String> {
+    let want = if lang == Lang::C { "c" } else { "cxx" };
+    if key != want {
+        return Err(format!("this project is {}; use '{want}' not '{key}'", lang.as_str()));
     }
+    if value == "latest" {
+        return Ok(manifest::valid_standards(lang).last().copied().unwrap_or("").to_string());
+    }
+    Ok(if lang == Lang::C { format!("c{value}") } else { format!("c++{value}") })
+}
 
-    /// The CLI's --lang parsing only ever produces 0 or 1 elements now (a
-    /// project is always exactly one language), so this only exercises
-    /// that one-element case — the shape resolve_new_langs actually sees
-    /// in practice.
-    #[test]
-    fn explicit_lang_is_used_as_is() {
-        assert_eq!(resolve_new_langs(&["cpp".to_string()]), vec!["cpp".to_string()]);
+/// `std <value>`, `std set <c|cxx> <year>`, `std set --all latest`, `std list`.
+pub fn std_cmd(args: &[String]) {
+    let mut m = load_here();
+    let lang = m.project.language;
+    let compiler = if lang == Lang::C { platform::c_compiler() } else { platform::cxx_compiler() };
+    let value = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] | ["list"] => {
+            println!("Standards for {} (current: {}):", lang.as_str(), m.project.standard);
+            for s in manifest::valid_standards(lang) {
+                let ok =
+                    platform::probe_std(&compiler, &format!("-std={s}"), if lang == Lang::C { "c" } else { "c++" });
+                println!(
+                    "  {s:<8} {}",
+                    if ok {
+                        "supported by ".to_string() + &compiler
+                    } else {
+                        "not supported by ".to_string() + &compiler
+                    }
+                );
+            }
+            return;
+        }
+        ["set", "--all", v] => standard_from_old(lang, if lang == Lang::C { "c" } else { "cxx" }, v),
+        ["set", key, v] => standard_from_old(lang, key, v),
+        [v] => Ok((*v).to_string()),
+        _ => crate::usage_error("usage: cforge std <value> | cforge std list"),
     }
+    .unwrap_or_else(|e| crate::usage_error(&e));
+    manifest::validate_standard(lang, &value).unwrap_or_else(|e| crate::usage_error(&e));
+    m.project.standard = value.clone();
+    m.save(Path::new(".")).unwrap_or_else(|e| fail(&e));
+    platform::status(&format!("Standard set to {value}."));
 }
 
 #[cfg(test)]
-mod infer_single_lang_tests {
+mod tests {
     use super::*;
 
-    /// The one case `infer_single_lang` actually resolves: exactly one
-    /// language enabled — the common case now that a project is
-    /// single-language by default. The two ambiguous cases (zero or
-    /// several languages enabled) exit(2) via usage_error, which can't be
-    /// asserted on directly in-process (same reason validate_lang's
-    /// Unsupported/exit(3) branch has no direct test either).
     #[test]
-    fn resolves_when_exactly_one_lang_is_enabled() {
-        crate::platform::in_scratch_dir("infer_one", || {
-            write_langs_file(&["cpp".to_string()]);
-            assert_eq!(infer_single_lang(), "cpp");
+    fn old_std_set_values_map_to_manifest_standards() {
+        assert_eq!(standard_from_old(Lang::Cpp, "cxx", "20").unwrap(), "c++20");
+        assert_eq!(standard_from_old(Lang::C, "c", "11").unwrap(), "c11");
+        assert_eq!(standard_from_old(Lang::Cpp, "cxx", "latest").unwrap(), "c++23");
+        assert!(standard_from_old(Lang::Cpp, "c", "11").is_err());
+    }
+
+    #[test]
+    fn language_is_detected_from_existing_sources() {
+        platform::in_scratch_dir("detect", || {
+            std::fs::create_dir_all("src").unwrap();
+            assert_eq!(detect_language(Path::new("."), "src"), None);
+            std::fs::write("src/a.c", "").unwrap();
+            assert_eq!(detect_language(Path::new("."), "src"), Some(Lang::C));
+            std::fs::write("src/b.cpp", "").unwrap();
+            assert_eq!(detect_language(Path::new("."), "src"), None, "mixed is ambiguous");
+        });
+    }
+
+    #[test]
+    fn project_names_are_sanitized() {
+        assert_eq!(sanitize_project_name("my app-1"), "my_app_1");
+        assert_eq!(sanitize_project_name(""), "project");
+    }
+
+    #[test]
+    fn new_with_std_writes_it_to_manifest() {
+        let m = make_manifest("x", Lang::Cpp, Kind::Bin, Some("c++20")).unwrap();
+        assert_eq!(m.project.standard, "c++20");
+        assert_eq!(make_manifest("x", Lang::C, Kind::Bin, None).unwrap().project.standard, "c17");
+    }
+
+    #[test]
+    fn new_rejects_invalid_std() {
+        let e = make_manifest("x", Lang::Cpp, Kind::Bin, Some("c++99")).unwrap_err();
+        assert!(e.contains("c++17"), "{e}");
+        assert!(make_manifest("x", Lang::C, Kind::Bin, Some("c++17")).is_err());
+    }
+
+    #[test]
+    fn init_does_not_overwrite_an_existing_manifest() {
+        platform::in_scratch_dir("init_twice", || {
+            write_project(Some(Lang::C), Kind::Bin, Some("c11"));
+            let first = std::fs::read_to_string("cforge.toml").unwrap();
+            write_project(Some(Lang::Cpp), Kind::Lib, None);
+            assert_eq!(std::fs::read_to_string("cforge.toml").unwrap(), first);
+        });
+    }
+
+    #[test]
+    fn creating_a_project_makes_no_git_repo() {
+        platform::in_scratch_dir("nogit", || {
+            write_project(Some(Lang::C), Kind::Bin, None);
+            assert!(Path::new("cforge.toml").exists() && Path::new("cforge.lock").exists());
+            assert!(!Path::new(".git").exists());
+        });
+    }
+
+    #[test]
+    fn git_init_creates_repo_and_gitignore() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitinit", || {
+            assert_eq!(git_init(Path::new("."), "build").unwrap(), GitOutcome::Created);
+            assert!(Path::new(".git").exists());
+            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "/build/\n");
+        });
+    }
+
+    #[test]
+    fn git_init_inside_repo_does_not_nest() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitnest", || {
+            git_init(Path::new("."), "build").unwrap();
+            std::fs::create_dir_all("sub").unwrap();
+            assert_eq!(git_init(Path::new("sub"), "build").unwrap(), GitOutcome::AlreadyInRepo);
+            assert!(!Path::new("sub/.git").exists() && !Path::new("sub/.gitignore").exists());
+        });
+    }
+
+    #[test]
+    fn git_init_keeps_an_existing_gitignore() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitkeep", || {
+            std::fs::write(".gitignore", "mine\n").unwrap();
+            git_init(Path::new("."), "build").unwrap();
+            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "mine\n");
+        });
+    }
+
+    #[test]
+    fn git_init_inside_a_git_folder_does_not_nest() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitinside", || {
+            git_init(Path::new("."), "build").unwrap();
+            // Inside .git, rev-parse succeeds but prints "false".
+            assert_eq!(git_init(Path::new(".git"), "build").unwrap(), GitOutcome::AlreadyInRepo);
+            assert!(!Path::new(".git/.git").exists());
+        });
+    }
+
+    #[test]
+    fn the_build_folder_is_written_to_gitignore_literally() {
+        assert_eq!(gitignore_line("build").unwrap(), "/build/\n");
+        assert_eq!(gitignore_line("out/debug").unwrap(), "/out/debug/\n");
+        // Characters git would read as syntax are escaped, so the line still
+        // names exactly this folder and nothing else.
+        assert_eq!(gitignore_line("!src").unwrap(), "/\\!src/\n");
+        assert_eq!(gitignore_line("#c").unwrap(), "/\\#c/\n");
+        assert_eq!(gitignore_line("a b*[x]?").unwrap(), "/a\\ b\\*\\[x\\]\\?/\n");
+        for bad in ["", "x\n!src", "a\rb"] {
+            assert!(gitignore_line(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn git_init_with_an_unusable_build_name_makes_no_repo() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitbad", || {
+            assert!(git_init(Path::new("."), "x\n!src").is_err());
+            assert!(!Path::new(".git").exists(), "nothing should be created for an unusable name");
         });
     }
 }

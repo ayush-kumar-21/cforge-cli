@@ -9,12 +9,12 @@ edition = "2021"
 # which matters here because cforge passes library and target names
 # straight to winget/vcpkg on Windows.
 rust-version = "1.85"
-description = "Set up, build, and run C, C++, and Objective-C projects without hand-writing CMake"
+description = "One tool to create, build, run and test C and C++ projects, with a cforge.toml and a lock file"
 repository = "https://github.com/ayush-kumar-21/cforge-cli"
 homepage = "https://github.com/ayush-kumar-21/cforge-cli"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["cmake", "build-tool", "cpp", "c", "cli"]
+keywords = ["build-tool", "cpp", "c", "package-manager", "cli"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 exclude = ["/.github", "/tests", "/install.sh", "/install.ps1", "/uninstall.sh", "/uninstall.ps1"]
 

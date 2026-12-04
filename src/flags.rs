@@ -17,14 +17,6 @@ impl Profile {
         }
     }
 
-    pub fn cmake_value(&self) -> &'static str {
-        match self {
-            Profile::Debug => "Debug",
-            Profile::Release => "Release",
-            Profile::RelWithDebInfo => "RelWithDebInfo",
-        }
-    }
-
     /// Folder under the build directory that holds this mode's output.
     pub fn dir_name(&self) -> &'static str {
         match self {
@@ -43,6 +35,8 @@ pub struct Flags {
     pub quiet: bool,
     pub profile: Option<Profile>,
     pub jobs: Option<u32>,
+    /// `--std <value>`: language standard for this run (or for `new`/`init`).
+    pub std: Option<String>,
     pub no_color: bool,
     pub dry_run: bool,
 }
@@ -80,6 +74,13 @@ pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
                         "invalid --profile value '{val}' (expected debug|release|relwithdebinfo)"
                     ))
                 }));
+            }
+            "--std" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.starts_with('-') => f.std = Some(v.clone()),
+                    _ => crate::usage_error("--std needs a value, e.g. --std c++20"),
+                }
             }
             "--jobs" => {
                 i += 1;
@@ -152,6 +153,17 @@ mod tests {
         let (f, _) = extract(&s(&["--release", "--profile", "release", "build"]));
         assert_eq!(f.mode(), Profile::Release);
         assert_eq!(Profile::RelWithDebInfo.dir_name(), "relwithdebinfo");
+    }
+
+    #[test]
+    fn std_flag_parses_anywhere_and_is_removed_from_args() {
+        let (f, rest) = extract(&s(&["--std", "c++20", "build", "foo"]));
+        assert_eq!(f.std.as_deref(), Some("c++20"));
+        assert_eq!(rest, s(&["build", "foo"]));
+        let (f, rest) = extract(&s(&["new", "app", "--std", "c11"]));
+        assert_eq!(f.std.as_deref(), Some("c11"));
+        assert_eq!(rest, s(&["new", "app"]));
+        assert_eq!(extract(&s(&["build"])).0.std, None);
     }
 
     #[test]

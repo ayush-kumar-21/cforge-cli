@@ -123,28 +123,9 @@ pub fn run_or_die(cmd: &str, args: &[&str], context: &str) {
     }
 }
 
-pub fn run_in(dir: &std::path::Path, cmd: &str, args: &[&str]) -> bool {
-    let f = crate::flags::get();
-    if f.verbose >= 2 || f.dry_run {
-        println!("+ {} (in {})", format_cmd(cmd, args), dir.display());
-    }
-    if f.dry_run {
-        return true;
-    }
-    Command::new(cmd).args(args).current_dir(dir).status().map(|s| s.success()).unwrap_or(false)
-}
-
-pub fn run_or_die_in(dir: &std::path::Path, cmd: &str, args: &[&str], context: &str) {
-    if !run_in(dir, cmd, args) {
-        eprintln!("Error: {context} (`{cmd} {}` failed)", args.join(" "));
-        std::process::exit(1);
-    }
-}
-
 /// Writes `content` to `path`, or under `--dry-run` prints what would have
 /// been written instead. This is the single choke point for the
-/// project-bookkeeping files (langs.txt, libs.txt, toolchain.txt,
-/// CMakeLists.txt) so `--dry-run` covers local writes too, not just the
+/// project-bookkeeping files (cforge.toml, cforge.lock) so `--dry-run` covers local writes too, not just the
 /// external commands `run`/`run_in` gate.
 pub fn write_file(path: &std::path::Path, content: &str) {
     let f = crate::flags::get();
@@ -527,96 +508,12 @@ pub fn ensure_compiler() {
                     install_pkg("LLVM.LLVM");
                 }
             }
-            ensure_ninja();
         }
         Os::Unknown => {
             eprintln!("Error: unsupported OS ({}); install a C/C++ compiler manually.", std::env::consts::OS);
             std::process::exit(1);
         }
     }
-}
-
-pub fn ensure_cmake() {
-    if command_exists("cmake") {
-        return;
-    }
-    println!("cmake not found; installing...");
-    match os() {
-        Os::Windows => install_pkg("Kitware.CMake"),
-        _ => install_pkg("cmake"),
-    }
-}
-
-/// Windows has no default make-equivalent that works without a full Visual
-/// Studio install, so cforge drives CMake's Ninja generator there instead
-/// (paired with clang from `ensure_compiler`). Ninja is a single small
-/// binary, unlike a multi-GB Visual Studio Build Tools install.
-/// Package name for "ninja" isn't uniform: apt/dnf/yum/zypper/apk call it
-/// `ninja-build`, everyone else (brew, pacman, winget) calls it `ninja`
-/// (winget's id is `Ninja-build.Ninja`).
-pub fn ensure_ninja() {
-    if command_exists("ninja") {
-        return;
-    }
-    println!("ninja not found; installing...");
-    match detect_pkg_manager() {
-        PkgManager::Apt | PkgManager::Dnf | PkgManager::Yum | PkgManager::Zypper | PkgManager::Apk => {
-            install_pkg("ninja-build")
-        }
-        PkgManager::Winget => install_pkg("Ninja-build.Ninja"),
-        _ => install_pkg("ninja"),
-    }
-}
-
-/// Windows C/C++ library management goes through vcpkg rather than winget:
-/// winget installs applications/tools (cmake, clang, ninja), not per-project
-/// dev dependencies with CMake integration. vcpkg is the standard way to get
-/// that on Windows and plugs into CMake via a toolchain file.
-pub fn vcpkg_root() -> PathBuf {
-    if let Ok(v) = std::env::var("VCPKG_ROOT") {
-        return PathBuf::from(v);
-    }
-    home_dir().join(".cforge").join("vcpkg")
-}
-
-pub fn vcpkg_exe() -> PathBuf {
-    let base = vcpkg_root();
-    if os() == Os::Windows {
-        base.join("vcpkg.exe")
-    } else {
-        base.join("vcpkg")
-    }
-}
-
-pub fn vcpkg_toolchain_file() -> PathBuf {
-    vcpkg_root().join("scripts").join("buildsystems").join("vcpkg.cmake")
-}
-
-/// vcpkg's default triplet for a 64-bit Windows build. Doesn't account for
-/// ARM64 Windows or a user-configured custom triplet — a real gap, but one
-/// that needs a `--triplet` flag threaded through `add`/`build` to fix
-/// properly rather than a guess here.
-pub fn vcpkg_triplet() -> &'static str {
-    "x64-windows"
-}
-
-pub fn ensure_vcpkg() {
-    if vcpkg_exe().is_file() {
-        return;
-    }
-    if !command_exists("git") {
-        println!("git not found; installing via winget...");
-        install_pkg("Git.Git");
-    }
-    let root = vcpkg_root();
-    println!("vcpkg not found; bootstrapping into {}...", root.display());
-    run_or_die(
-        "git",
-        &["clone", "https://github.com/microsoft/vcpkg.git", root.to_str().unwrap_or_default()],
-        "failed to clone vcpkg",
-    );
-    let bootstrap = root.join("bootstrap-vcpkg.bat");
-    run_or_die(bootstrap.to_str().unwrap_or_default(), &[], "failed to bootstrap vcpkg");
 }
 
 /// Test-only scratch-directory helper. `set_current_dir` is process-global
