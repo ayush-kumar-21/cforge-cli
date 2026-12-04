@@ -134,7 +134,7 @@ fn release_build_uses_release_folder() {
     assert_ok(&run(&base, &["new", "p", "--lang", "c", "--template", "console-app"]), "new");
     let p = base.join("p");
     assert_ok(&run(&p, &["build", "--release"]), "build --release");
-    assert!(p.join("build/release/p").is_file());
+    assert!(p.join("build/release").join(format!("p{}", std::env::consts::EXE_SUFFIX)).is_file());
     assert!(!p.join("build/debug").exists(), "a release build must not make a debug folder");
 }
 
@@ -154,7 +154,8 @@ fn second_build_is_a_no_op_and_a_header_edit_rebuilds_only_includers() {
 
     write(&p.join("include/a.h"), "#define A 3\n");
     let after = text(&run(&p, &["build"]).stdout);
-    assert!(after.contains("Compiling src/main.c"), "{after}");
+    let main_c = Path::new("src").join("main.c");
+    assert!(after.contains(&format!("Compiling {}", main_c.display())), "{after}");
     assert!(!after.contains("other.c"), "other.c does not include a.h: {after}");
 }
 
