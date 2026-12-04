@@ -17,6 +17,35 @@ pub struct Cache {
     pub root: PathBuf,
     /// Replaces `https://github.com` when set; only tests use this.
     pub github_base: Option<String>,
+    /// `--frozen`: nothing may be downloaded.
+    pub offline: bool,
+    /// Tests only: treat every dependency as named by the project itself, so
+    /// local test servers can stand in for transitive ones.
+    pub trust_all_hosts: bool,
+}
+
+/// What a build may do about `cforge.lock`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Policy {
+    /// Bring the lock up to date, fetching what is missing.
+    Update,
+    /// Fail if the lock is out of date; never write it.
+    Locked,
+    /// `Locked`, and the network is never used.
+    Frozen,
+}
+
+impl Policy {
+    pub fn from_flags() -> Policy {
+        let f = crate::flags::get();
+        if f.frozen {
+            Policy::Frozen
+        } else if f.locked {
+            Policy::Locked
+        } else {
+            Policy::Update
+        }
+    }
 }
 
 pub struct Fetched {
@@ -48,10 +77,10 @@ static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 
 impl Cache {
     pub fn standard() -> Cache {
-        Cache { root: cache_root(), github_base: None }
+        Cache { root: cache_root(), github_base: None, offline: false, trust_all_hosts: false }
     }
     pub fn at(root: &Path) -> Cache {
-        Cache { root: root.to_path_buf(), github_base: None }
+        Cache { root: root.to_path_buf(), github_base: None, offline: false, trust_all_hosts: cfg!(test) }
     }
 
     fn archives(&self) -> PathBuf {
@@ -120,20 +149,33 @@ impl Cache {
     }
 }
 
-fn download_archive(cache: &Cache, d: &Dependency) -> Result<Vec<u8>, String> {
+fn download_archive(cache: &Cache, d: &Dependency, direct: bool) -> Result<Vec<u8>, String> {
+    if cache.offline {
+        return Err(format!(
+            "dependency {:?} is not in the cache and --frozen forbids downloading it; run `cforge sync` while online",
+            d.name
+        ));
+    }
     let mut url = fetch::archive_url(&d.source)?;
     if let Some(base) = &cache.github_base {
         if let Some(rest) = url.strip_prefix("https://github.com") {
             url = format!("{base}{rest}");
         }
     }
-    fetch::download(&url).map_err(|e| format!("dependency {:?}: {e}", d.name))
+    fetch::download(&url, direct).map_err(|e| format!("dependency {:?}: {e}", d.name))
 }
 
 /// Makes sure one dependency's source is in the cache, verified, and recorded
 /// in `lock`. A covered lock entry is trusted over the network; `refresh`
-/// ignores the lock entry and fetches again.
-pub fn resolve_one(cache: &Cache, d: &Dependency, lock: &mut Lock, refresh: bool) -> Result<Fetched, String> {
+/// ignores the lock entry and fetches again. `direct`: the project's own
+/// manifest names it (see `fetch::download`).
+pub fn resolve_one(
+    cache: &Cache,
+    d: &Dependency,
+    lock: &mut Lock,
+    refresh: bool,
+    direct: bool,
+) -> Result<Fetched, String> {
     if d.source == Source::System {
         let locked =
             Locked { name: d.name.clone(), source: "system".into(), resolved: "system".into(), hash: "system".into() };
@@ -164,7 +206,7 @@ pub fn resolve_one(cache: &Cache, d: &Dependency, lock: &mut Lock, refresh: bool
     let cached = expected.as_ref().and_then(|h| std::fs::read(cache.archives().join(h)).ok());
     let bytes = match cached {
         Some(b) => b,
-        None => download_archive(cache, d)?,
+        None => download_archive(cache, d, direct)?,
     };
     let got = crate::sha256::hex(&bytes);
     if expected.as_ref().is_some_and(|e| *e != got) {
@@ -188,7 +230,7 @@ pub fn lock(cache: &Cache, m: &Manifest, root: &Path, update: Option<&[String]>)
     for d in &all {
         let named = update.is_some_and(|u| u.is_empty() || u.contains(&d.name));
         if named || !lock.covers(std::slice::from_ref(d)) {
-            let f = resolve_one(cache, d, &mut lock, named)?;
+            let f = resolve_one(cache, d, &mut lock, named, true)?;
             match &f.previous {
                 Some(old) => eprintln!(
                     "warning: {} {} now has different content than before (sha256 {} -> {}); check that this is expected",
@@ -203,6 +245,32 @@ pub fn lock(cache: &Cache, m: &Manifest, root: &Path, update: Option<&[String]>)
     }
     if lock != before {
         lock.save(root)?;
+    }
+    Ok(lock)
+}
+
+/// The dependencies a build needs: dev-dependencies only for tests.
+pub fn needed(m: &Manifest, tests: bool) -> Result<Vec<Dependency>, String> {
+    let mut v = m.dependencies()?;
+    if tests {
+        v.extend(m.dev_dependencies()?);
+    }
+    Ok(v)
+}
+
+/// Locks what a build needs, as `policy` allows. Under `Locked` and `Frozen`
+/// the lock file is never written.
+pub fn lock_for_build(cache: &Cache, m: &Manifest, root: &Path, tests: bool, policy: Policy) -> Result<Lock, String> {
+    if policy == Policy::Update {
+        let mut view = m.clone();
+        if !tests {
+            view.dev_dependencies.clear();
+        }
+        return lock(cache, &view, root, None);
+    }
+    let lock = crate::lockfile::load(root)?;
+    if !lock.covers(&needed(m, tests)?) {
+        return Err("cforge.lock is out of date with cforge.toml; run `cforge lock` (or drop --locked/--frozen)".into());
     }
     Ok(lock)
 }
@@ -274,7 +342,7 @@ mod tests {
         let first = lock(&cache, &m, &root, None).unwrap();
         let hits = s.hits();
         let mut again = first.clone();
-        let f = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut again, false).unwrap();
+        let f = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut again, false, true).unwrap();
         assert_eq!(s.hits(), hits);
         assert!(f.dir.join("a.c").is_file());
         s.stop();
@@ -302,7 +370,7 @@ mod tests {
         let m = manifest_of(&[url_dep("zlib", &s.url("/z.tgz"), &sha(&a))]);
         let mut l = lock(&cache, &m, &root, None).unwrap();
         std::fs::write(cache.root.join("archives").join(sha(&a)), b"evil").unwrap();
-        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false).map(|_| ()).unwrap_err();
+        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false, true).map(|_| ()).unwrap_err();
         assert!(e.contains("zlib") && e.contains("does not match"), "{e}");
     }
 
@@ -348,10 +416,10 @@ mod tests {
         let d = git_dep("a", "1");
         let mut l = lock(&cache, &manifest_of(std::slice::from_ref(&d)), &root, None).unwrap();
         let old = l.get("a").unwrap().hash.clone();
-        let same = resolve_one(&cache, &d, &mut l, true).unwrap();
+        let same = resolve_one(&cache, &d, &mut l, true, true).unwrap();
         assert_eq!(same.previous, None, "unchanged content is not a change");
         s.route("/o/a/archive/refs/tags/1.tar.gz", Reply::Body(tar_gz(&[("f.c", b"different")])));
-        let moved = resolve_one(&cache, &d, &mut l, true).unwrap();
+        let moved = resolve_one(&cache, &d, &mut l, true, true).unwrap();
         assert_eq!(moved.previous, Some(old));
         assert_ne!(moved.locked.hash, moved.previous.unwrap());
     }
@@ -366,7 +434,7 @@ mod tests {
         s.route("/o/a/archive/refs/tags/1.tar.gz", Reply::Body(tar_gz(&[("f.c", b"swapped")])));
         std::fs::remove_dir_all(&cache.root).unwrap(); // a fresh machine
         let mut l = first;
-        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false).map(|_| ()).unwrap_err();
+        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false, true).map(|_| ()).unwrap_err();
         assert!(e.contains("a") && e.contains("does not match"), "{e}");
     }
 
@@ -392,7 +460,7 @@ mod tests {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 let (c, d) = (cache.clone(), dep.clone());
-                std::thread::spawn(move || resolve_one(&c, &d, &mut Lock::empty(), false).map(|f| f.dir))
+                std::thread::spawn(move || resolve_one(&c, &d, &mut Lock::empty(), false, true).map(|f| f.dir))
             })
             .collect();
         for h in handles {
@@ -412,7 +480,7 @@ mod tests {
         s.stop();
         std::thread::sleep(std::time::Duration::from_millis(100));
         std::fs::remove_dir_all(&cache.root).unwrap();
-        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false).map(|_| ()).unwrap_err();
+        let e = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false, true).map(|_| ()).unwrap_err();
         assert!(e.contains("cforge sync"), "{e}");
     }
 
@@ -427,7 +495,7 @@ mod tests {
         let src = cache.root.join("sources").join(sha(&a));
         std::fs::remove_file(src.join(".complete")).unwrap();
         std::fs::write(src.join("junk"), "x").unwrap();
-        let f = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false).unwrap();
+        let f = resolve_one(&cache, &m.dependencies().unwrap()[0], &mut l, false, true).unwrap();
         assert!(f.dir.join(".complete").is_file() && f.dir.join("a.c").is_file() && !f.dir.join("junk").exists());
     }
 

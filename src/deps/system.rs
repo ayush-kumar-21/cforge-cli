@@ -132,26 +132,33 @@ fn load_pc(name: &str, depth: usize, search: &SearchPaths, out: &mut Built) -> R
     let pc = parse_pc(&text).map_err(|e| format!("system library {name:?}: {}: {e}", file.display()))?;
     for w in words(&pc.cflags) {
         if let Some(dir) = w.strip_prefix("-I") {
-            if !dir.is_empty() && !dir.starts_with('-') && dir != "/usr/include" {
+            if std::path::Path::new(dir).is_absolute() && dir != "/usr/include" {
                 push_unique(&mut out.include_dirs, PathBuf::from(dir));
             }
         } else if let Some(def) = w.strip_prefix("-D") {
+            let name = def.split('=').next().unwrap_or("");
+            // a library may not switch off the project's hardening or assertions
+            let weakens = ["_FORTIFY_SOURCE", "NDEBUG", "_GLIBCXX_", "_LIBCPP_", "_CRT_SECURE_NO_WARNINGS"]
+                .iter()
+                .any(|p| name.starts_with(p));
             let ok = def.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                 && def
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '=' | '.' | ':' | '/' | '+' | '-'));
-            if ok {
+            if ok && !weakens {
                 push_unique(&mut out.system_flags, w.clone());
             }
         }
     }
     for w in words(&pc.libs) {
         if let Some(dir) = w.strip_prefix("-L") {
-            if !dir.is_empty() && !dir.starts_with('-') {
+            if std::path::Path::new(dir).is_absolute() {
                 push_unique(&mut out.lib_dirs, PathBuf::from(dir));
             }
         } else if let Some(lib) = w.strip_prefix("-l") {
-            if crate::manifest::valid_name(lib) || lib.contains('+') {
+            let plain = lib.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && lib.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'));
+            if plain {
                 push_unique(&mut out.libs, lib.to_string());
             }
         }
@@ -237,6 +244,21 @@ mod tests {
         assert_eq!(b.libs, ["foo", "bar"]);
         assert_eq!(b.system_flags, ["-DFOO_ON", "-DFOO_LEVEL=2"], "only -D flags pass through, nothing else");
         assert!(b.archives.is_empty());
+    }
+
+    #[test]
+    fn a_pc_file_cannot_smuggle_linker_input_relative_folders_or_hardening_macros() {
+        let d = temp("hostile");
+        pc(
+            &d,
+            "foo",
+            "Name: foo\nCflags: -Irel/inc -I/abs/inc -D_FORTIFY_SOURCE=0 -DNDEBUG -D_GLIBCXX_ASSERTIONS -D_LIBCPP_HARDENING_MODE=0 -DOK_FLAG\nLibs: -L. -L../x -L/abs/lib -l:evil.a -l/etc/x -lfoo,bar -l+ -lstdc++ -lgtk-3 -lfoo.2\n",
+        );
+        let b = find("foo", &search(&[&d], &[], &[])).unwrap();
+        assert_eq!(b.include_dirs, vec![PathBuf::from("/abs/inc")]);
+        assert_eq!(b.lib_dirs, vec![PathBuf::from("/abs/lib")]);
+        assert_eq!(b.system_flags, ["-DOK_FLAG"]);
+        assert_eq!(b.libs, ["stdc++", "gtk-3", "foo.2"]);
     }
 
     #[test]

@@ -74,14 +74,24 @@ pub fn display_url(url: &str) -> String {
     }
 }
 
-pub fn download(url: &str) -> Result<Vec<u8>, String> {
-    download_with(url, &LIMITS)
+/// `direct` is true only for a dependency the project's own manifest names:
+/// then an internal address written out in the URL (an IP literal or
+/// `localhost`) is allowed. A dependency named by another dependency, or any
+/// host name, is always vetted at resolution time.
+pub fn download(url: &str, direct: bool) -> Result<Vec<u8>, String> {
+    download_inner(url, &LIMITS, direct && names_internal_address(url))
 }
 
 pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
-    let allow_internal =
-        crate::manifest::url_parts(url).is_ok_and(|(_, host)| crate::manifest::is_internal_host(&host));
-    download_inner(url, limits, allow_internal)
+    download_inner(url, limits, names_internal_address(url))
+}
+
+/// The URL itself spells out this machine or a private address.
+fn names_internal_address(url: &str) -> bool {
+    crate::manifest::url_parts(url).is_ok_and(|(_, host)| {
+        let h = host.trim_start_matches('[').trim_end_matches(']');
+        h.eq_ignore_ascii_case("localhost") || h.parse::<std::net::IpAddr>().is_ok_and(crate::manifest::is_internal_ip)
+    })
 }
 
 /// Refuses an answer that contains any internal address, unless the person
@@ -341,5 +351,23 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let e = download_with(&url, &small()).unwrap_err();
         assert!(e.contains("127.0.0.1") && e.contains("cache"), "{e}");
+    }
+
+    #[test]
+    fn internal_addresses_are_allowed_only_when_written_out_and_direct() {
+        for yes in ["https://127.0.0.1/a", "https://localhost/a", "https://[::1]/a", "https://10.1.2.3/a"] {
+            assert!(names_internal_address(yes), "{yes}");
+        }
+        // a host name is never trusted by its look: it is vetted when it resolves
+        for no in ["https://intranet.corp/a", "https://x.internal/a", "https://example.com/a", "https://8.8.8.8/a"] {
+            assert!(!names_internal_address(no), "{no}");
+        }
+        let s = Server::start();
+        let url = s.url("/a");
+        s.route("/a", Reply::Body(b"hi".to_vec()));
+        assert_eq!(download(&url, true).unwrap(), b"hi");
+        let e = download(&url, false).unwrap_err();
+        assert!(e.contains("internal address"), "{e}");
+        assert_eq!(s.hits(), 1, "a dependency of a dependency never reaches the server");
     }
 }

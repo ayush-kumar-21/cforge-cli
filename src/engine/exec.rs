@@ -145,9 +145,33 @@ fn check_no_links(dir: &Path) -> Result<(), String> {
 
 /// Loads the project in `root`, plans and runs it.
 pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(Plan, Summary), String> {
+    let policy = crate::deps::Policy::from_flags();
+    let mut cache = crate::deps::Cache::standard();
+    cache.offline = policy == crate::deps::Policy::Frozen;
+    build_in(root, opts, jobs, &cache, policy)
+}
+
+/// Like `build`, with an explicit library cache and lock policy: locks and
+/// builds the libraries, then builds the project against them.
+pub fn build_in(
+    root: &Path,
+    opts: &plan::Options,
+    jobs: Option<usize>,
+    cache: &crate::deps::Cache,
+    policy: crate::deps::Policy,
+) -> Result<(Plan, Summary), String> {
+    use crate::deps;
     let m = crate::manifest::load(root)?;
-    crate::lockfile::load(root)?;
-    build_manifest(root, &m, opts, jobs, &plan::Extras::default())
+    let mut lock = deps::lock_for_build(cache, &m, root, opts.tests, policy)?;
+    let before = lock.clone();
+    let built = deps::build::build_all(cache, &m, opts.mode, opts.tests, &mut lock)?;
+    if lock != before {
+        if policy != deps::Policy::Update {
+            return Err("cforge.lock is out of date (a library needs one it does not list); run `cforge lock`".into());
+        }
+        lock.save(root)?;
+    }
+    build_manifest(root, &m, opts, jobs, &plan::Extras { deps: built, ..Default::default() })
 }
 
 /// Plans and runs the build of `m` in `root` (the manifest need not be the
@@ -372,5 +396,173 @@ mod tests {
         assert!(obj.exists(), "a build without tests deleted the test objects");
         let (_, s) = build(&root, &with_tests, Some(1)).unwrap();
         assert_eq!(s.ran, 0, "nothing should need rebuilding");
+    }
+
+    // ---- projects with libraries (need a compiler; skipped without one) ----
+
+    mod with_libraries {
+        use super::*;
+        use crate::deps::testserver::{tar_gz, Reply, Server};
+        use crate::deps::Cache;
+        use crate::manifest::{Dependency, Source};
+
+        fn have_tools() -> bool {
+            crate::platform::command_exists("cc") && crate::platform::command_exists("ar")
+        }
+
+        fn publish(server: &Server, name: &str, value: u32) -> Dependency {
+            let toml = format!("[project]\nname = \"{name}\"\nlanguage = \"c\"\nkind = \"lib\"\n");
+            let src = format!("int {name}_val(void) {{ return {value}; }}\n");
+            let hdr = format!("int {name}_val(void);\n");
+            let bytes = tar_gz(&[
+                ("cforge.toml", toml.as_bytes()),
+                ("src/x.c", src.as_bytes()),
+                ("include/x.h", hdr.as_bytes()),
+            ]);
+            let path = format!("/{name}-{value}.tgz");
+            server.route(&path, Reply::Body(bytes.clone()));
+            Dependency {
+                name: name.into(),
+                source: Source::Url { url: server.url(&path), sha256: crate::sha256::hex(&bytes) },
+                build: None,
+            }
+        }
+
+        fn project(label: &str, deps: &[Dependency], dev: &[Dependency], files: &[(&str, &str)]) -> PathBuf {
+            let root = std::env::temp_dir().join(format!("cforge exec lib {label} {}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for (f, body) in files {
+                let p = root.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, body).unwrap();
+            }
+            let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+            m.toolchain.c = Some("cc".into());
+            for d in deps {
+                m.add_dependency(false, d);
+            }
+            for d in dev {
+                m.add_dependency(true, d);
+            }
+            m.save(&root).unwrap();
+            root
+        }
+
+        fn exit_code(root: &Path) -> Option<i32> {
+            let exe = root.join("build/debug").join(format!("demo{}", std::env::consts::EXE_SUFFIX));
+            Command::new(exe).status().unwrap().code()
+        }
+
+        #[test]
+        fn a_project_compiles_against_and_links_its_library() {
+            if !have_tools() {
+                return;
+            }
+            let server = Server::start();
+            let cache = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_a_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&cache.root);
+            let lib = publish(&server, "alib", 7);
+            let root =
+                project("a", &[lib], &[], &[("src/main.c", "#include <x.h>\nint main(void) { return alib_val(); }\n")]);
+            build_in(&root, &opts(), Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            assert_eq!(exit_code(&root), Some(7));
+            assert!(
+                root.join("cforge.lock").is_file()
+                    && std::fs::read_to_string(root.join("cforge.lock")).unwrap().contains("alib")
+            );
+            let (_, again) = build_in(&root, &opts(), Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            assert_eq!(again.ran, 0, "a second build does nothing");
+        }
+
+        #[test]
+        fn a_new_library_version_relinks_the_project() {
+            if !have_tools() {
+                return;
+            }
+            let server = Server::start();
+            let cache = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_b_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&cache.root);
+            let v1 = publish(&server, "alib", 7);
+            let root =
+                project("b", &[v1], &[], &[("src/main.c", "#include <x.h>\nint main(void) { return alib_val(); }\n")]);
+            build_in(&root, &opts(), Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            let v2 = publish(&server, "alib", 8);
+            let mut m = crate::manifest::load(&root).unwrap();
+            m.add_dependency(false, &v2);
+            m.save(&root).unwrap();
+            let (_, s) = build_in(&root, &opts(), Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            assert_eq!(exit_code(&root), Some(8));
+            assert_eq!(s.ran, 2, "main.c is rebuilt (the header folder moved) and relinked");
+        }
+
+        #[test]
+        fn dev_dependencies_are_only_fetched_and_linked_for_tests() {
+            if !have_tools() {
+                return;
+            }
+            let server = Server::start();
+            let cache = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_c_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&cache.root);
+            let dev = publish(&server, "dlib", 5);
+            let root = project(
+                "c",
+                &[],
+                &[dev],
+                &[
+                    ("src/main.c", "int main(void) { return 0; }\n"),
+                    ("tests/t/main.c", "#include <x.h>\nint main(void) { return dlib_val() == 5 ? 0 : 1; }\n"),
+                ],
+            );
+            build_in(&root, &opts(), Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            assert_eq!(server.hits(), 0, "a plain build never touches a dev-dependency");
+            let with_tests = plan::Options { tests: true, ..opts() };
+            build_in(&root, &with_tests, Some(2), &cache, crate::deps::Policy::Update).unwrap();
+            assert!(server.hits() > 0);
+            let t = root.join("build/debug/tests").join(format!("t{}", std::env::consts::EXE_SUFFIX));
+            assert_eq!(Command::new(t).status().unwrap().code(), Some(0));
+        }
+
+        #[test]
+        fn locked_fails_when_the_lock_is_out_of_date_and_never_writes_it() {
+            if !have_tools() {
+                return;
+            }
+            use crate::deps::Policy;
+            let server = Server::start();
+            let cache = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_d_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&cache.root);
+            let lib = publish(&server, "alib", 7);
+            let root = project("d", &[lib], &[], &[("src/main.c", "int main(void) { return 0; }\n")]);
+            let e = build_in(&root, &opts(), Some(2), &cache, Policy::Locked).map(|_| ()).unwrap_err();
+            assert!(e.contains("out of date"), "{e}");
+            assert!(!root.join("cforge.lock").exists(), "--locked never writes the lock");
+            assert_eq!(server.hits(), 0);
+            build_in(&root, &opts(), Some(2), &cache, Policy::Update).unwrap();
+            build_in(&root, &opts(), Some(2), &cache, Policy::Locked).unwrap();
+        }
+
+        #[test]
+        fn frozen_never_uses_the_network() {
+            if !have_tools() {
+                return;
+            }
+            use crate::deps::Policy;
+            let server = Server::start();
+            let mut cache = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_e_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&cache.root);
+            let lib = publish(&server, "alib", 7);
+            let root = project("e", &[lib], &[], &[("src/main.c", "int main(void) { return 0; }\n")]);
+            build_in(&root, &opts(), Some(2), &cache, Policy::Update).unwrap();
+            let hits = server.hits();
+            cache.offline = true;
+            build_in(&root, &opts(), Some(2), &cache, Policy::Frozen).unwrap(); // a full cache needs no network
+                                                                                // an empty cache with a good lock cannot be filled
+            let empty = Cache::at(&std::env::temp_dir().join(format!("cforge_cache_f_{}", std::process::id())));
+            let _ = std::fs::remove_dir_all(&empty.root);
+            let empty = Cache { offline: true, ..empty };
+            let e = build_in(&root, &opts(), Some(2), &empty, Policy::Frozen).map(|_| ()).unwrap_err();
+            assert!(e.contains("--frozen"), "{e}");
+            assert_eq!(server.hits(), hits, "no request after the first build");
+        }
     }
 }

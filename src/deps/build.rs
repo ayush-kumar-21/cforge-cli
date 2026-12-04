@@ -233,10 +233,11 @@ impl Walk<'_> {
 
     fn build_one(&mut self, d: &Dependency) -> Result<Built, String> {
         if d.source == Source::System {
-            resolve_one(self.cache, d, self.lock, false)?; // records it in the lock
+            resolve_one(self.cache, d, self.lock, false, self.stack.len() == 1 || self.cache.trust_all_hosts)?; // records it in the lock
             return crate::deps::system::find(&d.name, &crate::deps::system::SearchPaths::standard());
         }
-        let fetched = resolve_one(self.cache, d, self.lock, false)?;
+        let fetched =
+            resolve_one(self.cache, d, self.lock, false, self.stack.len() == 1 || self.cache.trust_all_hosts)?;
         let mut p = prepare(d, &fetched.dir)?;
         for t in &p.own_deps {
             self.visit(t)?;
@@ -256,8 +257,10 @@ impl Walk<'_> {
         if m.project.kind != Kind::HeaderOnly {
             let _guard = BuildLock::acquire(fetched.dir.join(format!("{}.lock", m.paths.build)))?;
             let opts = plan::Options { mode: self.mode, standard: None, tests: false };
-            crate::engine::exec::build_manifest(&fetched.dir, m, &opts, None, &p.extras)
+            let (_, done) = crate::engine::exec::build_manifest(&fetched.dir, m, &opts, None, &p.extras)
                 .map_err(|e| format!("building dependency {:?}: {e}", d.name))?;
+            let note = if done.ran == 0 { " (cached)" } else { "" };
+            crate::platform::status(&format!("Building dependency {}{note}", d.name));
         }
         let archives = if m.project.kind == Kind::Lib {
             vec![fetched.dir.join(&m.paths.build).join(self.mode.dir_name()).join(format!("lib{}.a", m.project.name))]
@@ -564,6 +567,30 @@ mod tests {
         let names: Vec<&str> = built.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["mid", "low"], "a library comes before the one it uses");
         assert!(lock.get("low").is_some(), "the lock learns about libraries of libraries");
+    }
+
+    #[test]
+    fn a_dependency_cannot_send_the_build_to_an_internal_host() {
+        let mut fx = fixture("ssrf");
+        let low = fx.publish(
+            "low",
+            &[("cforge.toml", &cforge_toml("low", "lib", "")), ("src/l.c", "int low(void){return 1;}\n")],
+        );
+        let Source::Url { url, sha256 } = &low.source else { unreachable!() };
+        let mid_toml =
+            cforge_toml("mid", "lib", &format!("[dependencies]\nlow = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n"));
+        let mid = fx.publish("mid", &[("cforge.toml", &mid_toml), ("src/m.c", "int mid(void){return 2;}\n")]);
+        let hits_before = fx.server.hits();
+        fx.cache.trust_all_hosts = false; // as in a real run
+        let e = build_all(&fx.cache, &fx.project(&[mid]), Profile::Debug, false, &mut Lock::empty())
+            .map(|_| ())
+            .unwrap_err();
+        assert!(e.contains("low") && e.contains("internal address"), "{e}");
+        assert_eq!(
+            fx.server.hits() - hits_before,
+            1,
+            "only the project's own dependency was fetched, never the one it named"
+        );
     }
 
     #[test]

@@ -39,6 +39,10 @@ pub struct Flags {
     pub std: Option<String>,
     pub no_color: bool,
     pub dry_run: bool,
+    /// `--locked`: fail if cforge.lock is out of date; never write it.
+    pub locked: bool,
+    /// `--frozen`: like `--locked`, and never use the network.
+    pub frozen: bool,
 }
 
 impl Flags {
@@ -66,6 +70,8 @@ pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
             "--release" => release = true,
             "--no-color" => f.no_color = true,
             "--dry-run" => f.dry_run = true,
+            "--locked" => f.locked = true,
+            "--frozen" => f.frozen = true,
             "--profile" => {
                 i += 1;
                 let val = args.get(i).map(|s| s.as_str()).unwrap_or("");
