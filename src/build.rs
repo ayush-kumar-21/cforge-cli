@@ -172,9 +172,12 @@ fn safe_to_remove(project: &Path, build: &str, keep: &[&str]) -> bool {
 }
 
 /// Deletes one mode's folder; true if there was one.
+/// Refuses (false) when the folder resolves outside the project, as it does
+/// when `build` is a link to somewhere else.
 pub fn remove_mode(root: &Path, build: &str, mode: Profile) -> bool {
     let dir = root.join(build).join(mode.dir_name());
-    dir.is_dir() && fs::remove_dir_all(dir).is_ok()
+    let inside = fs::canonicalize(&dir).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(d, r)| d.starts_with(r));
+    inside && dir.is_dir() && fs::remove_dir_all(dir).is_ok()
 }
 
 pub fn clean_cmd(all: bool) {
@@ -238,6 +241,20 @@ mod tests {
         assert!(!root.join("build/debug").exists());
         assert!(root.join("build/release/x").exists());
         assert!(!remove_mode(&root, "build", Profile::Debug), "nothing left to remove");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_will_not_delete_through_a_build_link_that_leaves_the_project() {
+        let base = scratch("cleanlink");
+        let project = base.join("project");
+        let outside = base.join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(outside.join("debug")).unwrap();
+        fs::write(outside.join("debug/precious"), "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("build")).unwrap();
+        assert!(!remove_mode(&project, "build", Profile::Debug));
+        assert!(outside.join("debug/precious").exists(), "deleted a folder outside the project");
     }
 
     /// `paths.build` comes from the project's cforge.toml and `clean --all`
