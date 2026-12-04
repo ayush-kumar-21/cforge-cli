@@ -135,7 +135,7 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
         let p = Path::new(value);
         // Plain folder names only: no "..", ".", root or drive prefix.
         let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if value.is_empty() || value.starts_with('-') || !plain {
+        if value.is_empty() || value.starts_with('-') || !plain || value.chars().any(char::is_control) {
             return Err(format!("paths.{key} = '{value}' must be a folder inside the project"));
         }
     }
@@ -255,6 +255,7 @@ mod tests {
             ("include", "-Ievil"),
             ("src", "a/../../b"),
             ("build", "./build"),
+            ("build", "a\\nb"),
             ("tests", "/etc"),
         ] {
             let d = temp(&format!("path_{}", value.len() + field.len()));

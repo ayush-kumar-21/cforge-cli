@@ -128,7 +128,10 @@ pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
         return Ok(GitOutcome::GitMissing);
     }
     let inside = Command::new("git").args(["rev-parse", "--is-inside-work-tree"]).current_dir(dir).output();
-    if inside.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true") {
+    // Any successful answer ("true", or "false" inside a .git folder or a bare
+    // repo) means a repository is already here. A failure is what a folder
+    // outside every repository gives, so it falls through to `git init`.
+    if inside.is_ok_and(|o| o.status.success()) {
         return Ok(GitOutcome::AlreadyInRepo);
     }
     let out =
@@ -136,7 +139,10 @@ pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
     if !out.status.success() {
         return Err(format!("git init failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    platform::write_new(&dir.join(".gitignore"), &format!("{build}/\n"));
+    // The name becomes a .gitignore line: anything that would act as syntax
+    // rather than a folder name falls back to the default.
+    let plain = !build.is_empty() && !build.starts_with(['!', '#']) && !build.chars().any(char::is_control);
+    platform::write_new(&dir.join(".gitignore"), &format!("{}/\n", if plain { build } else { "build" }));
     Ok(GitOutcome::Created)
 }
 
@@ -352,5 +358,31 @@ mod tests {
             git_init(Path::new("."), "build").unwrap();
             assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "mine\n");
         });
+    }
+
+    #[test]
+    fn git_init_inside_a_git_folder_does_not_nest() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitinside", || {
+            git_init(Path::new("."), "build").unwrap();
+            // Inside .git, rev-parse succeeds but prints "false".
+            assert_eq!(git_init(Path::new(".git"), "build").unwrap(), GitOutcome::AlreadyInRepo);
+            assert!(!Path::new(".git/.git").exists());
+        });
+    }
+
+    #[test]
+    fn gitignore_never_gets_a_line_that_is_not_just_the_build_folder() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        for evil in ["x\n!src", "!src", "#c", "a\rb"] {
+            platform::in_scratch_dir("gitevil", || {
+                git_init(Path::new("."), evil).unwrap();
+                assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "build/\n", "{evil:?}");
+            });
+        }
     }
 }
