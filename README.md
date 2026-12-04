@@ -47,8 +47,8 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** libraries (`add`, `lock`, `sync`), `install` and `package`.
-cforge says so if you run them. They are the next stages of the rewrite.
+**Not here yet:** `install` and `package`. cforge says so if you run them. They
+are the next stage of the rewrite.
 
 ---
 
@@ -129,7 +129,7 @@ include = "include"
 tests = "tests"
 build = "build"
 
-[dependencies]          # libraries arrive in the next stage
+[dependencies]          # libraries, see "Libraries" below
 ```
 
 How a project is built:
@@ -268,6 +268,50 @@ Add `--verbose` (or `-vv` to echo every command) to see what is happening.
 
 ---
 
+## Libraries
+
+A library is a source archive. cforge downloads it, checks it against a SHA-256
+that it records in `cforge.lock`, builds it with its own engine as a static
+library, and links it. There is no package manager and no central index.
+
+```sh
+cforge add fmt --git https://github.com/fmtlib/fmt --tag 11.0.2   # a GitHub tag
+cforge add zlib --url https://example.org/zlib-1.3.tar.gz --sha256 <hex>
+cforge add m --system                                              # libm, openssl, ...
+cforge add testkit --git https://github.com/o/testkit --rev <40-hex commit> --dev
+cforge remove fmt
+cforge lock      # fetch what cforge.lock does not cover yet
+cforge sync      # fetch and build everything so later builds need no network
+cforge update    # fetch again (all, or: cforge update fmt)
+cforge tree      # the project and its libraries, transitive ones indented
+```
+
+`build`, `run` and `test` lock and build libraries on their own. `--locked`
+fails when `cforge.lock` is out of date instead of changing it, and `--frozen`
+also forbids the network (for CI).
+
+- **Git sources** are GitHub only, and always a tag or a full commit, never a
+  branch. Any other host: use `url`, which needs a `sha256`.
+- **Libraries without a `cforge.toml`** get a build table in your manifest:
+  ```toml
+  [dependencies.zed]
+  url = "https://example.org/zed-1.0.tar.gz"
+  sha256 = "..."
+  [dependencies.zed.build]
+  sources = ["src/*.c"]      # `*` inside a name; no `**`
+  include = ["include"]
+  ```
+  A library with only headers needs none of this.
+- **System libraries** (`--system`) are found through `pkg-config` files or in
+  the usual library folders. If one is missing, cforge prints how to install it
+  but never runs an installer.
+- **Cache.** Downloads and built libraries are shared by all projects:
+  `~/Library/Caches/cforge` (macOS), `$XDG_CACHE_HOME/cforge` or
+  `~/.cache/cforge` (Linux), `%LOCALAPPDATA%\cforge` (Windows). `CFORGE_CACHE`
+  overrides it. It is safe to delete.
+- **Not supported:** libraries that generate headers or configure themselves at
+  build time (autoconf/CMake `config.h`), and `**` globs. Vendor those instead.
+
 ## Platform notes
 
 - **Compilers:** GCC by default on Linux and Windows, Clang on macOS. If one is
@@ -276,7 +320,7 @@ Add `--verbose` (or `-vv` to echo every command) to see what is happening.
   compile. With no compiler at all, cforge installs one (WinLibs GCC through
   `winget` on Windows, falling back to LLVM).
 - **MSVC (`cl`)** isn't supported yet.
-- **Libraries** are the next stage; until then use only the standard library.
+- **Libraries** are source archives; see [Libraries](#libraries). Nothing a library ships is ever run.
 
 ---
 

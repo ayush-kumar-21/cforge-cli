@@ -20,6 +20,7 @@ cforge toolchain use -h    # subcommands have their own help too
 - [cforge.toml](#cforgetoml)
 - [How a project is built](#how-a-project-is-built)
 - [Global options](#global-options)
+- [Libraries](#libraries)
 - [Command reference](#command-reference)
 - [Templates](#templates)
 - [Recipes](#recipes)
@@ -89,8 +90,12 @@ build = "build"
 libs = ["m"]            # every platform
 windows = ["ws2_32"]    # Windows only
 
-[dependencies]          # libraries (next stage)
-[dev-dependencies]
+[dependencies]          # libraries; see 'Libraries'
+zed = { url = "https://example.org/zed-1.0.tar.gz", sha256 = "..." }
+fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
+m = { system = true }
+
+[dev-dependencies]      # linked only for tests
 ```
 
 `[paths]` entries must be plain folder names inside the project: no `..`, no
@@ -138,6 +143,65 @@ your compiler accepts.
 
 ---
 
+## Libraries
+
+### Declaring one
+
+Each entry in `[dependencies]` or `[dev-dependencies]` has exactly one source:
+
+| Source | Form |
+|---|---|
+| GitHub tag | `{ git = "https://github.com/<owner>/<repo>", tag = "<tag>" }` |
+| GitHub commit | `{ git = "https://github.com/<owner>/<repo>", rev = "<40-hex>" }` |
+| Archive | `{ url = "https://...", sha256 = "<64-hex>" }` (`.tar.gz`, `.tgz`, `.zip`) |
+| System | `{ system = true }` |
+
+Names use letters, digits, `_`, `-` and `.`. A dependency may not be named like
+the project, and one name may not appear twice or come from two sources
+(including through another library).
+
+A library that has its own `cforge.toml` builds as that says (it must be
+`kind = "lib"` or `"header-only"`; its `[dependencies]` are built too, at most
+16 levels deep, cycles are errors). Its `[toolchain]` pin is ignored. Any other
+library needs a build table:
+
+```toml
+[dependencies.zed.build]
+sources = ["src/*.c"]   # globs: literal folders and `*` inside a name
+include = ["include"]   # default: its include/ folder, if any
+std = "c11"             # default: the project's default for its language
+```
+
+With no sources and a headers folder it is header-only. One language per
+library. Headers are added with `-isystem`, so a library's own warnings do not
+reach you.
+
+### Lock file
+
+`cforge.lock` has one entry per library: `name`, `source` (the URL from the
+manifest), `resolved` (tag, commit or URL) and `hash` (SHA-256 of the archive
+bytes, or `"system"`). A hash that does not match is an error, never a silent
+update; a tag that now serves different bytes is reported with both hashes by
+`cforge update`. Commit the file.
+
+### Security rules
+
+- Only `https`. `http` is allowed only to loopback and only with
+  `CFORGE_ALLOW_LOOPBACK_HTTP=1` (for tests). No credentials in URLs.
+- Downloads are limited to 256 MiB, 5 redirects, and timeouts. Redirects never
+  go to `http` or to internal addresses.
+- An internal address (loopback, private, link-local, ...) is allowed only when
+  your own `cforge.toml` writes it out as an IP or `localhost`. A library's
+  dependencies and host names that resolve to one are refused.
+- Archives are checked before anything is written: no `..`, absolute or drive
+  paths, no reserved Windows names, no symlinks, hard links or special files, no
+  case collisions, limits on size and entry count. Permission bits are reset.
+  Files are written into a private folder and renamed into place.
+- Nothing a library ships is ever run: no build scripts, no configure steps.
+- `.pc` files are read for `-I`, `-L`, `-l` and plain `-D` only; `-D` flags that
+  turn off hardening or assertions are ignored.
+- Cache folders are owner-only on Unix.
+
 ## Global options
 
 Recognized anywhere on the command line, before or after the command word.
@@ -154,6 +218,8 @@ Recognized anywhere on the command line, before or after the command word.
 | `--jobs <n>` | Parallel build jobs. The default is all CPU cores |
 | `--no-color` | Disable ANSI color. `NO_COLOR` in the environment does the same |
 | `--dry-run` | Print what would happen without doing it |
+| `--locked` | Fail if `cforge.lock` is out of date; never write it |
+| `--frozen` | Like `--locked`, and never use the network |
 
 ---
 
@@ -204,6 +270,18 @@ refuses a build folder that is a link leaving the project.
 **`cforge install`, `cforge package`, `cforge compdb`**: `compdb` writes
 `compile_commands.json`. `install` and `package` are not available yet.
 
+### Libraries
+
+**`cforge add <name> --git <url> (--tag <t> | --rev <sha>)`**, **`--url <url> --sha256 <hex>`**
+or **`--system`** adds a library (`--dev` for tests only), fetches and locks it;
+the manifest changes only if that worked. **`cforge remove <name>`** drops it
+from `cforge.toml` and `cforge.lock` (the shared cache keeps its files).
+**`cforge lock`** fetches whatever the lock does not cover. **`cforge sync`**
+fetches and builds every library for the current mode (`--release` honoured) so
+later builds need no network. **`cforge update [name]`** fetches again and
+relocks. **`cforge tree`** prints the project and its libraries, transitive
+ones indented. The cache location is `CFORGE_CACHE`, else the OS cache folder.
+
 ### Language standard
 
 **`cforge std <value>`** sets `standard` in `cforge.toml`. **`cforge std list`**
@@ -234,8 +312,8 @@ cforge and its PATH entry; your projects are untouched.
 
 ### Not available yet
 
-`add`, `remove`, `lock`, `sync`, `update`, `install` and `package` print
-"not available yet". Objective-C, Objective-C++, `new-rust-app` and `bindings`
+`install` and `package` print "not available yet". `list`, `search` and `deps`
+are gone (use `cforge tree` and `cforge add`). Objective-C, Objective-C++, `new-rust-app` and `bindings`
 were removed for now. `lang` and `config` are gone: the language and folders live
 in `cforge.toml`.
 
@@ -284,5 +362,9 @@ cforge migrate                              # move an older project over
 | Standard not supported | `cforge std list`, then `cforge std <lower value>` or upgrade the compiler |
 | Stale or confusing build errors | `cforge clean --all`, then `cforge build` |
 | Editor sees no include paths | `cforge compdb` |
+| `cforge.lock is out of date` | `cforge lock`, then commit it (with `--locked`/`--frozen` it is never changed for you) |
+| `does not match` a hash | The archive changed since it was locked. Check why, then `cforge update <name>` |
+| `needs --frozen ... not in the cache` | Run `cforge sync` once while online |
+| System library not found | Install it with your package manager (cforge prints a hint); cforge never installs it |
 
 Add `-vv` to any command to echo every compiler command.

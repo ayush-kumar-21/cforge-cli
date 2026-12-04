@@ -37,6 +37,14 @@ pub fn usage() -> ! {
     row("test", "[filter]", "Build and run the programs in tests/");
     row("clean", "[--all]", "Remove this mode's build output (--all removes every mode)");
     println!();
+    println!("LIBRARIES");
+    row("add", "<name> <source> [--dev]", "Add a library: --git <url> --tag|--rev, --url <url> --sha256, or --system");
+    row("remove", "<name>", "Remove a library from cforge.toml and cforge.lock");
+    row("lock", "", "Fetch and record whatever cforge.lock does not cover yet");
+    row("sync", "", "Fetch and build every library so later builds need no network");
+    row("update", "[name]", "Fetch libraries again and relock them");
+    row("tree", "", "Show the project and its libraries");
+    println!();
     println!("LANGUAGE STANDARD");
     row("std", "<value>", "Set the project's standard, e.g. c++20 or c17");
     row("std list", "", "Show the standards and which the compiler supports");
@@ -70,6 +78,8 @@ pub fn usage() -> ! {
     row("--jobs <n>", "", "Parallel build jobs");
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
     row("--dry-run", "", "Print actions without executing them");
+    row("--locked", "", "Fail if cforge.lock is out of date; never write it");
+    row("--frozen", "", "Like --locked, and never use the network");
     println!();
     println!("Older names still work: new-c-app, new-cpp-app, format, and the templates");
     println!("cli, lib, header-lib, test, server.");
@@ -182,6 +192,18 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("toolchain", Some("list")) => Some("Usage: cforge toolchain list\n\nShows detected compilers and the project's pin."),
         ("toolchain", Some("default")) => Some("Usage: cforge toolchain default\n\nRemoves the project's compiler pin."),
         ("toolchain", _) => Some("Usage: cforge toolchain list|install|use|default|remove ..."),
+        ("add", _) => Some(
+            "Usage: cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>) [--dev]\n       \
+             cforge add <name> --url <https url> --sha256 <hex> [--dev]\n       \
+             cforge add <name> --system [--dev]\n\n\
+             Fetches and locks the library, then adds it to cforge.toml (nothing changes if that fails).\n\
+             Git sources are GitHub only and always a tag or commit. --dev: linked only for tests.",
+        ),
+        ("remove", _) => Some("Usage: cforge remove <name>\n\nRemoves it from cforge.toml and cforge.lock. The shared cache keeps its files."),
+        ("lock", _) => Some("Usage: cforge lock\n\nFetches and records what cforge.lock does not cover yet."),
+        ("sync", _) => Some("Usage: cforge sync [--release]\n\nFetches and builds every library (tests' included) for the mode."),
+        ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
+        ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) | ("format", _) => Some("Usage: cforge fmt [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests)."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: src, include, tests)."),
