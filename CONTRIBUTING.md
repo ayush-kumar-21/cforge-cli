@@ -12,8 +12,8 @@ cargo build
 ```
 
 You need Rust **1.85 or newer** (the `rust-version` floor in `Cargo.toml`,
-set by the `zeroize` dependency). CMake and a C/C++ compiler are needed to
-run the integration tests, since those build real projects.
+set by the `zeroize` dependency). A C/C++ compiler is needed to run the
+integration tests, since those build real projects.
 
 ## Before you open a pull request
 
@@ -27,11 +27,11 @@ cargo test --locked --test scaffold_and_build -- --ignored --test-threads=1
 shellcheck -s sh --severity=warning install.sh && shellcheck --severity=warning uninstall.sh
 ```
 
-The fourth command is the slow one (~40s): it scaffolds and builds a real
+The fourth command is the slow one (~10s): it scaffolds and builds a real
 project for every language × template combination through the compiled
 binary. It is `#[ignore]`d by default so `cargo test` stays fast, which means
 it is also the one most easily forgotten. Run it if you touched anything
-under `src/templates/` or `src/cmake.rs`.
+under `src/templates/` or `src/engine/`.
 
 CI additionally runs `cargo audit` and a `cargo check` pinned to the MSRV.
 
@@ -51,28 +51,38 @@ certain way, write it down — that context is the expensive part.
 | Path | Contents |
 |---|---|
 | `src/main.rs` | Argument parsing, command dispatch, help text |
-| `src/build.rs` | Target discovery, build/run/test, library linking |
-| `src/cmake.rs` | `CMakeLists.txt` generation and standards handling |
-| `src/platform.rs` | OS detection, package managers, process helpers |
-| `src/templates/` | One module per language, all implementing the same five templates |
+| `src/manifest.rs` | `cforge.toml`: reading, writing, validating (folders, name, standards) |
+| `src/lockfile.rs` | `cforge.lock` |
+| `src/engine/` | The build engine: `plan.rs` (compile/archive/link steps), `state.rs` (what is up to date), `exec.rs` (parallel runner), `depfile.rs` (the compiler's header lists) |
+| `src/build.rs` | `build`, `run`, `test`, `clean` on top of the engine |
+| `src/project.rs` | `new`, `init`, `info`, `generate`, `std`, `--git` |
+| `src/migrate.rs` | `cforge migrate` from older projects |
+| `src/toolchain.rs` | Compiler pins and installs |
+| `src/platform.rs` | OS detection, compiler choice, process helpers |
+| `src/templates/` | `c.rs` and `cpp.rs`, each implementing the same five templates |
 | `src/selfmgmt.rs` | `self-update` / `self-uninstall`, checksum verification |
-| `src/sha256.rs` | SHA-256 for release verification (NIST vectors in-file) |
+| `src/sha256.rs` | SHA-256 for release verification and build state (NIST vectors in-file) |
 | `tests/` | Integration tests that scaffold and build real projects |
+
+Anything read from a project's `cforge.toml` is untrusted: a checkout can ship
+one. Folders and names are validated in `manifest::load`, compiler pins go
+through `toolchain::is_safe_pin`, and cforge only deletes inside the build
+folder it made.
 
 ## Adding a template
 
-Templates live in `src/templates/<lang>.rs`, one module per language, and all
-five categories (`console-app`, `library`, `header-only-library`, `tested-app`,
-`network-service`) exist for each.
-A template should be idiomatic for its language, not a translation of the C++
-one. Add the matching case to `tests/scaffold_and_build.rs` — a template that
-is not built by a test is a template that will quietly stop compiling.
+Templates live in `src/templates/c.rs` and `src/templates/cpp.rs`, and all five
+categories (`console-app`, `library`, `header-only-library`, `tested-app`,
+`network-service`) exist for each. A template should be idiomatic for its
+language, not a translation of the other one, and must build without warnings.
+Add the matching case to `tests/scaffold_and_build.rs` — a template that is not
+built by a test is a template that will quietly stop compiling.
 
 ## Reporting bugs
 
 Include your OS, the output of `cforge --version --verbose`, and the output of
 `cforge doctor`. If a build failed, run the command again with `-vv` so the
-underlying cmake/compiler invocation is in the report.
+underlying compiler invocation is in the report.
 
 **Security issues do not go in the issue tracker** — see
 [SECURITY.md](SECURITY.md) for private reporting.

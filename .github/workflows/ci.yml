@@ -52,13 +52,12 @@ jobs:
 
       # tests/scaffold_and_build.rs: actually scaffolds *and builds* a real
       # project for every language/template combination via the compiled
-      # cforge binary. The unit tests above never invoke cmake or a real
-      # compiler, so without this, a template that no longer compiles would
-      # still go green. #[ignore]'d in the test file (slow, needs a real
-      # toolchain) — run explicitly here instead. This is also what
-      # actually exercises the Windows (Winsock/clang-via-winget) code
-      # paths, which nothing else in CI touches. The Objective-C cases are
-      # macOS-only, matching where the language is supported.
+      # cforge binary. The unit tests above rarely run a real compiler
+      # through the whole command line, so without this, a template that no
+      # longer compiles would still go green. #[ignore]'d in the test file
+      # (needs a real toolchain) — run explicitly here instead. This is also
+      # what actually exercises the Windows (Winsock) code paths, which
+      # nothing else in CI touches.
       - run: cargo test --locked --test scaffold_and_build -- --ignored --test-threads=1
 
   # Two gates nothing above covers. Both are cheap and Ubuntu-only: neither

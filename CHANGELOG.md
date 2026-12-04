@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### cforge is now one self-contained program (breaking)
+cforge builds C and C++ projects by itself. CMake, Make, Ninja, CTest, CPack and
+the OS package managers are no longer used for building.
+
+- **`cforge.toml` and `cforge.lock`** replace `langs.txt`, `libs.txt`,
+  `toolchain.txt`, `.cforge.toml`, `deps.lock` and the generated `CMakeLists.txt`.
+  Run `cforge migrate` in an older project: it writes the new files, explains
+  anything that behaves differently, and deletes nothing. Hand-written
+  `CMakeLists.txt` files can't be converted.
+- **Build engine.** cforge runs GCC or Clang directly, compiles in parallel, and
+  rebuilds only what changed (using the compiler's own header lists). On a
+  22-file C++ project on a 14-core Mac a clean build takes 0.75s (4.85s on one
+  core) and a build with nothing changed 0.02s. This is a different benchmark from
+  the CMake numbers below, not a like-for-like comparison.
+- **Language standard.** `new`/`init --std <value>`, `cforge std <value>`, and
+  `build --std <value>` for one run. C: `c89`..`c23`; C++: `c++11`..`c++23`.
+- **Git.** `new` and `init` never create a repository; `--git` does (and skips
+  folders already inside one).
+- **One program per project.** Every file in `src/` is one program; extra programs
+  go in `src/bin/`. Each folder under `tests/` is a test program. `cforge test`
+  runs them itself and reports `PASS`/`FAIL`.
+- **Removed for now:** Objective-C, Objective-C++, `new-rust-app`, the FFI
+  `bindings`, `--lib-type shared`, `lang`, `config`, and `generate --template`
+  (use `new --template`).
+- **Not available yet:** `add`, `remove`, `lock`, `sync`, `update` (libraries are
+  the next stage), `install` and `package`. cforge says so when you run them.
+- **Security.** `cforge.toml` is treated as untrusted input: folders and the
+  project name are validated, compiler pins can't carry arguments or point into
+  the project, `clean` only deletes folders cforge made, and the build folder
+  can't be a link leaving the project.
+
+The notes below describe changes made earlier in this release cycle, while
+cforge still used CMake; where they mention CMake, `.cforge.toml`, Objective-C
+or `--ffi rust`, the section above supersedes them.
+
 ### Faster builds
 A plain `cforge build` now compiles everything in parallel on all cores, and
 CMake's setup runs only when something affecting it changes. On a 21-program C++
