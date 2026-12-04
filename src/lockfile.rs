@@ -1,4 +1,5 @@
 //! `cforge.lock`: the exact versions cforge resolved, written by cforge.
+use crate::manifest::{Dependency, Source};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -32,6 +33,39 @@ impl Lock {
     }
 }
 
+#[allow(dead_code)] // wired up by the dependency tasks (stage 2, tasks 5-9)
+impl Lock {
+    pub fn get(&self, name: &str) -> Option<&Locked> {
+        self.package.iter().find(|p| p.name == name)
+    }
+
+    /// Replaces the entry of the same name; the list stays sorted by name.
+    pub fn upsert(&mut self, l: Locked) {
+        self.package.retain(|p| p.name != l.name);
+        self.package.push(l);
+        self.package.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.package.len();
+        self.package.retain(|p| p.name != name);
+        self.package.len() != before
+    }
+
+    /// Whether every dependency has an entry that matches what the manifest
+    /// asks for. Extra entries (libraries of libraries) are fine.
+    pub fn covers(&self, deps: &[Dependency]) -> bool {
+        deps.iter().all(|d| {
+            let Some(l) = self.get(&d.name) else { return false };
+            match &d.source {
+                Source::System => l.source == "system",
+                Source::Url { url, sha256 } => l.source == *url && l.hash == *sha256,
+                Source::Git { url, tag, rev } => l.source == *url && Some(&l.resolved) == tag.as_ref().or(rev.as_ref()),
+            }
+        })
+    }
+}
+
 /// A missing lock file is an empty lock, not an error.
 pub fn load(dir: &Path) -> Result<Lock, String> {
     let text = match std::fs::read_to_string(dir.join(FILE)) {
@@ -55,6 +89,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    const H64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn locked(name: &str, source: &str, resolved: &str, hash: &str) -> Locked {
+        Locked { name: name.into(), source: source.into(), resolved: resolved.into(), hash: hash.into() }
+    }
+
+    fn dep(name: &str, source: Source) -> Dependency {
+        Dependency { name: name.into(), source, build: None }
+    }
+
+    #[test]
+    fn upsert_replaces_by_name_and_keeps_names_sorted() {
+        let mut l = Lock::empty();
+        l.upsert(locked("zlib", "u", "1", "a"));
+        l.upsert(locked("fmt", "u", "1", "a"));
+        l.upsert(locked("zlib", "u", "2", "b"));
+        assert_eq!(l.package.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["fmt", "zlib"]);
+        assert_eq!(l.get("zlib").unwrap().resolved, "2");
+        assert!(l.get("nope").is_none());
+    }
+
+    #[test]
+    fn remove_reports_whether_it_existed() {
+        let mut l = Lock::empty();
+        l.upsert(locked("a", "u", "1", "h"));
+        assert!(l.remove("a"));
+        assert!(!l.remove("a"));
+    }
+
+    #[test]
+    fn covers_is_false_when_tag_url_or_hash_changed() {
+        let git = |tag: &str| {
+            dep("fmt", Source::Git { url: "https://github.com/fmtlib/fmt".into(), tag: Some(tag.into()), rev: None })
+        };
+        let mut l = Lock::empty();
+        l.upsert(locked("fmt", "https://github.com/fmtlib/fmt", "10.2.1", "h"));
+        assert!(l.covers(&[git("10.2.1")]));
+        assert!(!l.covers(&[git("11.0.0")]));
+        let url = |u: &str, sha: &str| dep("z", Source::Url { url: u.into(), sha256: sha.into() });
+        l.upsert(locked("z", "https://x.test/z.tgz", "https://x.test/z.tgz", H64));
+        assert!(l.covers(&[url("https://x.test/z.tgz", H64)]));
+        assert!(!l.covers(&[url("https://x.test/other.tgz", H64)]));
+        assert!(!l.covers(&[url("https://x.test/z.tgz", &H64.replace('0', "1"))]));
+        assert!(!l.covers(&[dep("missing", Source::System)]));
+    }
+
+    #[test]
+    fn covers_is_true_with_extra_transitive_entries() {
+        let mut l = Lock::empty();
+        l.upsert(locked("m", "system", "system", "system"));
+        l.upsert(locked("transitive", "u", "1", "h"));
+        assert!(l.covers(&[dep("m", Source::System)]));
+    }
+
+    #[test]
+    fn system_dependency_needs_a_system_entry() {
+        let mut l = Lock::empty();
+        l.upsert(locked("m", "https://x.test/m", "1", "h"));
+        assert!(!l.covers(&[dep("m", Source::System)]));
     }
 
     #[test]
