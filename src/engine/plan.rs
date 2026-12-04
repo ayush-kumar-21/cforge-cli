@@ -98,6 +98,9 @@ fn sources(root: &Path, dir: &Path, skip: Option<&Path>, lang: Lang) -> Result<V
     for f in all {
         let rel = f.strip_prefix(root).unwrap_or(&f).to_path_buf();
         if source_lang(&rel).is_some() {
+            if rel.to_string_lossy().chars().any(char::is_control) {
+                return Err(format!("{:?} has a control character in its name; rename it", rel));
+            }
             check_lang(&rel, lang)?;
             out.push(rel);
         }
@@ -481,5 +484,13 @@ mod tests {
             let e = plan(&m, &root, &opts(Profile::Debug, false)).unwrap_err();
             assert!(e.contains("toolchain") && e.contains(pin), "{pin}: {e}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_names_with_control_characters_are_refused() {
+        let root = tree("ctrl", &["src/main.c", "src/bad\tname.c"]);
+        let e = plan(&manifest(Lang::C, Kind::Bin), &root, &opts(Profile::Debug, false)).unwrap_err();
+        assert!(e.contains("control character"), "{e}");
     }
 }

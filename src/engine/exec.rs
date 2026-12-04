@@ -109,9 +109,12 @@ fn remove_stale(obj_dir: &Path, root: &Path, plan: &Plan) {
         .map(|p| root.join(p))
         .collect();
     let mut found = Vec::new();
-    crate::build::walk_files(obj_dir, &|_| true, &mut HashSet::new(), &mut found);
+    // Never enter a symlinked folder: cleanup must stay inside obj/.
+    let enter = |p: &Path| !std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    crate::build::walk_files(obj_dir, &enter, &mut HashSet::new(), &mut found);
     for f in found {
-        if !wanted.contains(&f) {
+        let ours = f.extension().is_some_and(|e| e == "o" || e == "d");
+        if ours && !wanted.contains(&f) {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -223,5 +226,18 @@ mod tests {
         assert!(root.to_string_lossy().contains(' '));
         let (plan, _) = build(&root, &opts(), Some(2)).unwrap();
         assert!(root.join(&plan.targets[0].output).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_cleanup_does_not_follow_symlinks_out_of_the_build_dir() {
+        let Some(root) = project("symlink", &[("src/main.c", MAIN)]) else { return };
+        let outside = std::env::temp_dir().join(format!("cforge_outside_{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("precious.o"), "keep me").unwrap();
+        build(&root, &opts(), Some(1)).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("build/debug/obj/escape")).unwrap();
+        build(&root, &opts(), Some(1)).unwrap();
+        assert!(outside.join("precious.o").exists(), "cleanup deleted a file outside the project");
     }
 }
