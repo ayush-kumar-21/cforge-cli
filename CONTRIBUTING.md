@@ -11,8 +11,8 @@ cd cforge-cli
 cargo build
 ```
 
-You need Rust **1.85 or newer** (the `rust-version` floor in `Cargo.toml`,
-set by the `zeroize` dependency). A C/C++ compiler is needed to run the
+You need Rust **1.89 or newer** (the `rust-version` floor in `Cargo.toml`,
+set by the `zip` crate, whose older releases have security advisories). A C/C++ compiler is needed to run the
 integration tests, since those build real projects.
 
 ## Before you open a pull request

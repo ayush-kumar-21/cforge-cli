@@ -2,13 +2,11 @@
 name = "cforge"
 version = "0.1.0-2"
 edition = "2021"
-# Verified with `cargo +1.85.0 check --all-targets --locked`. The floor is
-# set by zeroize 1.9 (via dialoguer), which declares 1.85; Cargo.lock is
-# also format v4, which needs 1.78+. Comfortably above the 1.77.2 that
-# fixed std::process::Command's Windows argument escaping (CVE-2024-24576),
-# which matters here because cforge passes library and target names
-# straight to winget/vcpkg on Windows.
-rust-version = "1.85"
+# Verified with `cargo +1.89.0 check --all-targets --locked`. The floor is
+# set by the zip crate: its releases before 9.0.5 have security advisories
+# (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548) and 9.x declares
+# 1.89. Cargo.lock is also format v4, which needs 1.78+.
+rust-version = "1.89"
 description = "One tool to create, build, run and test C and C++ projects, with a cforge.toml and a lock file"
 repository = "https://github.com/ayush-kumar-21/cforge-cli"
 homepage = "https://github.com/ayush-kumar-21/cforge-cli"
@@ -28,7 +26,8 @@ serde = { version = "1.0", features = ["derive"] }
 dialoguer = "0.12.0"
 flate2 = "1.1.11"
 tar = "0.4.46"
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [profile.release]
 opt-level = 2
