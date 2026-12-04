@@ -24,6 +24,7 @@ pub fn usage() -> ! {
     let row = |cmd: &str, args: &str, desc: &str| println!("    {cmd:<22} {args:<28} {desc}");
     row("new", "<name> [opts]", "Create a project folder; run 'cforge new -h' for options");
     row("init", "[--lang <lang>]", "Start a project in the current folder (writes cforge.toml)");
+    row("--git", "", "With new/init: also create a git repository (off by default)");
     row("info", "", "Show the project: language, standard, compiler, folders, libraries");
     println!();
     println!("BUILD & RUN");
@@ -111,14 +112,15 @@ pub fn usage_error(msg: &str) -> ! {
 fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
     let text: Option<&str> = match (cmd, sub) {
         ("new", _) | ("new-c-app", _) | ("new-cpp-app", _) => Some(
-            "Usage: cforge new <name> [--lang <c|cpp>] [--std <value>] [--template <name>]\n\n\
+            "Usage: cforge new <name> [--lang <c|cpp>] [--std <value>] [--template <name>] [--git]\n\n\
              Creates <name>/ with a cforge.toml, a cforge.lock and the source folders.\n\
-             No git repository is created.\n\n\
+             No git repository is created unless you pass --git.\n\n\
              From an interactive terminal, leaving out --lang or --template shows a menu.\n\
              A script, CI, or any non-interactive shell gets the defaults instead: cpp, no template.\n\n\
              Options:\n\
              \x20\x20--lang <lang>      c or cpp (default: cpp)\n\
              \x20\x20--std <value>      Language standard, e.g. c17 or c++20 (default: c17 / c++17)\n\
+             \x20\x20--git            Also run 'git init' and write a .gitignore (skipped inside a repo)\n\
              \x20\x20--template <name>  A real starter program. One of:\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    console-app          a command-line app\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    library              a static library\n\
@@ -127,7 +129,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20    network-service      a minimal cross-platform TCP echo server",
         ),
         ("init", _) => Some(
-            "Usage: cforge init [--lang <c|cpp>] [--std <value>]\n\n\
+            "Usage: cforge init [--lang <c|cpp>] [--std <value>] [--git]\n\n\
              Starts a project in the current folder: writes cforge.toml and cforge.lock\n\
              and makes src/ and include/. The language is taken from the sources already\n\
              in src/ when they are all one language.",
@@ -242,7 +244,9 @@ fn unavailable(cmd: &str, why: &str) -> ! {
 
 /// Shared by `new` and the `new-<lang>-app` shortcuts.
 fn new_command(args: &[String], fixed_lang: Option<Lang>) {
-    let (lang, remaining) = split_value_flag(args, "--lang");
+    let git = args.iter().any(|a| a == "--git");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--git").cloned().collect();
+    let (lang, remaining) = split_value_flag(&args, "--lang");
     let (template, remaining) = split_value_flag(&remaining, "--template");
     let (lib_type, remaining) = split_value_flag(&remaining, "--lib-type");
     let template = template.map(|t| templates::validate_template(&t).to_string());
@@ -258,9 +262,12 @@ fn new_command(args: &[String], fixed_lang: Option<Lang>) {
     let lang = lang.or_else(|| templates::prompt_language().map(|l| project::parse_lang(&l))).unwrap_or(Lang::Cpp);
     let template = template.or_else(templates::prompt_template);
     let kind = template.as_deref().map_or(Kind::Bin, templates::kind_for);
-    project::new_project(name, Some(lang), kind);
+    project::new_project(name, Some(lang), kind, flags::get().std.as_deref());
     if let Some(t) = template {
         templates::scaffold(&t, &project::current_project_name(), lang);
+    }
+    if git {
+        project::start_repository();
     }
 }
 
@@ -313,8 +320,12 @@ fn main() {
             unavailable(cmd, "not supported in this version (cforge builds C and C++ for now)")
         }
         "init" => {
+            let git = args.iter().any(|a| a == "--git");
             let (lang, _) = split_value_flag(args, "--lang");
-            project::init(lang.as_deref().map(project::parse_lang), Kind::Bin);
+            project::init(lang.as_deref().map(project::parse_lang), Kind::Bin, flags::get().std.as_deref());
+            if git {
+                project::start_repository();
+            }
         }
         "info" => project::info(),
         "build" => build::build_cmd(args),

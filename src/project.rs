@@ -49,9 +49,17 @@ fn detect_language(root: &Path, src: &str) -> Option<Lang> {
     }
 }
 
+/// The manifest for a new project; the standard is checked against the language.
+fn make_manifest(name: &str, lang: Lang, kind: Kind, std: Option<&str>) -> Result<Manifest, String> {
+    if let Some(s) = std {
+        manifest::validate_standard(lang, s)?;
+    }
+    Ok(Manifest::new(name, lang, kind, std))
+}
+
 /// Writes cforge.toml and cforge.lock into the current folder, and makes the
-/// source folders. `--std` (global flag) sets the standard.
-fn write_project(lang: Option<Lang>, kind: Kind) {
+/// source folders.
+fn write_project(lang: Option<Lang>, kind: Kind, std: Option<&str>) {
     let root = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
     if root.join("cforge.toml").exists() {
         println!("cforge.toml already exists; skipping.");
@@ -61,11 +69,7 @@ fn write_project(lang: Option<Lang>, kind: Kind) {
         .or_else(|| detect_language(&root, "src"))
         .or_else(|| crate::templates::prompt_language().map(|l| parse_lang(&l)))
         .unwrap_or(Lang::Cpp);
-    let std = crate::flags::get().std;
-    if let Some(s) = &std {
-        manifest::validate_standard(lang, s).unwrap_or_else(|e| crate::usage_error(&e));
-    }
-    let m = Manifest::new(&current_project_name(), lang, kind, std.as_deref());
+    let m = make_manifest(&current_project_name(), lang, kind, std).unwrap_or_else(|e| crate::usage_error(&e));
     if !crate::flags::get().dry_run {
         m.save(&root).unwrap_or_else(|e| fail(&e));
         crate::lockfile::Lock::empty().save(&root).unwrap_or_else(|e| fail(&e));
@@ -85,11 +89,11 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-pub fn init(lang: Option<Lang>, kind: Kind) {
-    write_project(lang, kind);
+pub fn init(lang: Option<Lang>, kind: Kind, std: Option<&str>) {
+    write_project(lang, kind, std);
 }
 
-pub fn new_project(name: &str, lang: Option<Lang>, kind: Kind) {
+pub fn new_project(name: &str, lang: Option<Lang>, kind: Kind, std: Option<&str>) {
     if name.is_empty() {
         crate::usage_error("new requires a project name");
     }
@@ -100,7 +104,50 @@ pub fn new_project(name: &str, lang: Option<Lang>, kind: Kind) {
         std::env::set_current_dir(name).unwrap_or_else(|e| fail(&format!("could not enter directory '{name}': {e}")));
     }
     crate::toolchain::ensure_compiler_selected();
-    write_project(lang, kind);
+    write_project(lang, kind, std);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GitOutcome {
+    Created,
+    AlreadyInRepo,
+    GitMissing,
+}
+
+/// `git init` in `dir` plus a .gitignore that lists `build/`. Nothing is
+/// created when `dir` is already inside a repository (no nested repos), and
+/// an existing .gitignore is never overwritten.
+pub fn git_init(dir: &Path, build: &str) -> Result<GitOutcome, String> {
+    use std::process::Command;
+    if !platform::command_exists("git") {
+        return Ok(GitOutcome::GitMissing);
+    }
+    let inside = Command::new("git").args(["rev-parse", "--is-inside-work-tree"]).current_dir(dir).output();
+    if inside.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true") {
+        return Ok(GitOutcome::AlreadyInRepo);
+    }
+    let out =
+        Command::new("git").arg("init").current_dir(dir).output().map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git init failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    platform::write_new(&dir.join(".gitignore"), &format!("{build}/\n"));
+    Ok(GitOutcome::Created)
+}
+
+/// What `new --git` / `init --git` do once the project exists.
+pub fn start_repository() {
+    let build = manifest::load(Path::new(".")).map(|m| m.paths.build).unwrap_or_else(|_| "build".to_string());
+    if crate::flags::get().dry_run {
+        println!("+ git init");
+        return;
+    }
+    match git_init(Path::new("."), &build) {
+        Ok(GitOutcome::Created) => platform::status("Created a git repository and a .gitignore."),
+        Ok(GitOutcome::AlreadyInRepo) => platform::status("Already inside a git repository; not creating another."),
+        Ok(GitOutcome::GitMissing) => platform::status("git is not installed, so no repository was created."),
+        Err(e) => fail(&e),
+    }
 }
 
 fn load_here() -> Manifest {
@@ -230,5 +277,75 @@ mod tests {
     fn project_names_are_sanitized() {
         assert_eq!(sanitize_project_name("my app-1"), "my_app_1");
         assert_eq!(sanitize_project_name(""), "project");
+    }
+
+    #[test]
+    fn new_with_std_writes_it_to_manifest() {
+        let m = make_manifest("x", Lang::Cpp, Kind::Bin, Some("c++20")).unwrap();
+        assert_eq!(m.project.standard, "c++20");
+        assert_eq!(make_manifest("x", Lang::C, Kind::Bin, None).unwrap().project.standard, "c17");
+    }
+
+    #[test]
+    fn new_rejects_invalid_std() {
+        let e = make_manifest("x", Lang::Cpp, Kind::Bin, Some("c++99")).unwrap_err();
+        assert!(e.contains("c++17"), "{e}");
+        assert!(make_manifest("x", Lang::C, Kind::Bin, Some("c++17")).is_err());
+    }
+
+    #[test]
+    fn init_does_not_overwrite_an_existing_manifest() {
+        platform::in_scratch_dir("init_twice", || {
+            write_project(Some(Lang::C), Kind::Bin, Some("c11"));
+            let first = std::fs::read_to_string("cforge.toml").unwrap();
+            write_project(Some(Lang::Cpp), Kind::Lib, None);
+            assert_eq!(std::fs::read_to_string("cforge.toml").unwrap(), first);
+        });
+    }
+
+    #[test]
+    fn creating_a_project_makes_no_git_repo() {
+        platform::in_scratch_dir("nogit", || {
+            write_project(Some(Lang::C), Kind::Bin, None);
+            assert!(Path::new("cforge.toml").exists() && Path::new("cforge.lock").exists());
+            assert!(!Path::new(".git").exists());
+        });
+    }
+
+    #[test]
+    fn git_init_creates_repo_and_gitignore() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitinit", || {
+            assert_eq!(git_init(Path::new("."), "build").unwrap(), GitOutcome::Created);
+            assert!(Path::new(".git").exists());
+            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "build/\n");
+        });
+    }
+
+    #[test]
+    fn git_init_inside_repo_does_not_nest() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitnest", || {
+            git_init(Path::new("."), "build").unwrap();
+            std::fs::create_dir_all("sub").unwrap();
+            assert_eq!(git_init(Path::new("sub"), "build").unwrap(), GitOutcome::AlreadyInRepo);
+            assert!(!Path::new("sub/.git").exists() && !Path::new("sub/.gitignore").exists());
+        });
+    }
+
+    #[test]
+    fn git_init_keeps_an_existing_gitignore() {
+        if !platform::command_exists("git") {
+            return;
+        }
+        platform::in_scratch_dir("gitkeep", || {
+            std::fs::write(".gitignore", "mine\n").unwrap();
+            git_init(Path::new("."), "build").unwrap();
+            assert_eq!(std::fs::read_to_string(".gitignore").unwrap(), "mine\n");
+        });
     }
 }
