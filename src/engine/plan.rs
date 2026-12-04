@@ -45,7 +45,7 @@ pub struct Options {
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
-fn source_lang(p: &Path) -> Option<Lang> {
+pub fn source_lang(p: &Path) -> Option<Lang> {
     match p.extension()?.to_str()? {
         "c" => Some(Lang::C),
         "cpp" | "cc" | "cxx" => Some(Lang::Cpp),

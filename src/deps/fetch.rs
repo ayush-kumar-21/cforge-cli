@@ -79,8 +79,43 @@ pub fn download(url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
+    let allow_internal =
+        crate::manifest::url_parts(url).is_ok_and(|(_, host)| crate::manifest::is_internal_host(&host));
+    download_inner(url, limits, allow_internal)
+}
+
+/// Refuses an answer that contains any internal address, unless the person
+/// asked for an internal host themselves.
+fn vet_addrs(addrs: &[std::net::SocketAddr], allow_internal: bool) -> Result<(), String> {
+    match addrs.iter().find(|a| !allow_internal && crate::manifest::is_internal_ip(a.ip())) {
+        Some(a) => Err(format!("the host resolves to an internal address ({}); refusing to connect", a.ip())),
+        None => Ok(()),
+    }
+}
+
+/// Resolves like the default resolver, then vets every address; ureq connects
+/// to exactly the addresses returned here, so the check cannot be raced.
+#[derive(Debug)]
+struct GuardedResolver {
+    allow_internal: bool,
+}
+
+impl ureq::unversioned::resolver::Resolver for GuardedResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
+        vet_addrs(&addrs, self.allow_internal).map_err(|e| ureq::Error::Io(std::io::Error::other(e)))?;
+        Ok(addrs)
+    }
+}
+
+fn download_inner(url: &str, limits: &Limits, allow_internal: bool) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
@@ -88,8 +123,12 @@ pub fn download_with(url: &str, limits: &Limits) -> Result<Vec<u8>, String> {
         .timeout_connect(Some(limits.timeout))
         .timeout_recv_response(Some(limits.timeout))
         .timeout_per_read(Some(limits.timeout))
-        .build()
-        .into();
+        .build();
+    let agent = ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        GuardedResolver { allow_internal },
+    );
     let mut current = url.to_string();
     for hop in 0..=limits.max_redirects {
         check_url(&current)?;
@@ -211,6 +250,25 @@ mod tests {
         );
         assert!(next_url("https://example.com/a", "http://127.0.0.1:9200/_search").is_err());
         assert!(next_url("https://example.com/a", "https://169.254.169.254/latest/meta-data").is_err());
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_an_internal_address_is_refused_unless_the_url_itself_was_internal() {
+        let s = Server::start();
+        s.route("/a", Reply::Body(b"hi".to_vec()));
+        // the same loopback server, as if a public name had resolved to it
+        let e = download_inner(&s.url("/a"), &small(), false).unwrap_err();
+        assert!(e.contains("internal"), "{e}");
+        assert_eq!(download_inner(&s.url("/a"), &small(), true).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn vet_addrs_rejects_any_internal_address_in_the_answer() {
+        let a = |s: &str| -> std::net::SocketAddr { s.parse().unwrap() };
+        assert!(vet_addrs(&[a("1.1.1.1:443"), a("[2606:4700::1111]:443")], false).is_ok());
+        assert!(vet_addrs(&[a("1.1.1.1:443"), a("127.0.0.1:443")], false).is_err());
+        assert!(vet_addrs(&[a("[::ffff:10.0.0.1]:443")], false).is_err());
+        assert!(vet_addrs(&[a("127.0.0.1:443")], true).is_ok());
     }
 
     #[test]

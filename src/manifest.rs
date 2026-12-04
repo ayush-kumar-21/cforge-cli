@@ -123,7 +123,7 @@ pub enum Source {
     System,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildSpec {
     pub sources: Vec<String>,
     pub include: Vec<String>,
@@ -248,22 +248,69 @@ pub fn check_transport_with(url: &str, allow_loopback_http: bool) -> Result<(), 
     }
 }
 
-/// Hosts a public download must never be redirected to: this machine and
-/// private or link-local networks (literal addresses and `localhost`).
+/// Addresses that are this machine, a private or link-local network, shared
+/// or reserved space, or multicast; also when an IPv6 address merely wraps one.
+pub fn is_internal_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.is_multicast()
+                || (o[0] == 100 && o[1] & 0xc0 == 64) // 100.64.0.0/10 shared address space
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
+                || (o[0] == 198 && o[1] & 0xfe == 18) // 198.18.0.0/15 benchmarking
+                || o[0] >= 240 // reserved
+        }
+        IpAddr::V6(v) => {
+            if v.is_loopback() || v.is_unspecified() {
+                return true;
+            }
+            if let Some(v4) = v.to_ipv4() {
+                return is_internal_ip(IpAddr::V4(v4)); // ::ffff:a.b.c.d and ::a.b.c.d
+            }
+            let s = v.segments();
+            let embedded =
+                |hi: u16, lo: u16| std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+            if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                return is_internal_ip(IpAddr::V4(embedded(s[6], s[7]))); // NAT64
+            }
+            if s[0] == 0x2002 {
+                return is_internal_ip(IpAddr::V4(embedded(s[1], s[2]))); // 6to4
+            }
+            v.is_loopback()
+                || v.is_unspecified()
+                || s[0] & 0xfe00 == 0xfc00
+                || s[0] & 0xffc0 == 0xfe80
+                || s[0] & 0xff00 == 0xff00
+        }
+    }
+}
+
+/// Hosts a public download must never reach: this machine and private
+/// networks. Anything the system resolver might read as an address in an
+/// unusual spelling (`127.1`, `2130706433`, `0x7f.0.0.1`) counts as internal.
 pub fn is_internal_host(host: &str) -> bool {
-    if is_loopback(host) || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.contains('%') {
         return true;
     }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v) => v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified(),
-            std::net::IpAddr::V6(v) => {
-                let seg = v.segments()[0];
-                v.is_loopback() || v.is_unspecified() || seg & 0xfe00 == 0xfc00 || seg & 0xffc0 == 0xfe80
-            }
-        };
+    if h == "localhost"
+        || ["localhost", "local", "internal", "localdomain", "lan", "home", "corp"]
+            .iter()
+            .any(|t| h.ends_with(&format!(".{t}")))
+    {
+        return true;
     }
-    false
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return is_internal_ip(ip);
+    }
+    // looks numeric but is not a plain address: the resolver may still accept it
+    h.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | 'x'))
 }
 
 fn is_hex(s: &str, len: usize) -> bool {
@@ -536,6 +583,40 @@ mod tests {
         }
         for public in ["github.com", "8.8.8.8", "2606:4700::1111", "172.32.0.1"] {
             assert!(!is_internal_host(public), "{public}");
+        }
+    }
+
+    #[test]
+    fn internal_hosts_are_recognised_in_every_spelling_the_system_resolver_accepts() {
+        for sneaky in [
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0177.0.0.1",
+            "localhost.",
+            "LOCALHOST",
+            "::ffff:127.0.0.1",
+            "::ffff:7f00:1",
+            "::127.0.0.1",
+            "100.64.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.18.0.1",
+            "192.0.0.5",
+            "240.0.0.1",
+            "ff02::1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::1",
+            "fe80::1%en0",
+            "metadata.google.internal",
+            "box.localdomain",
+        ] {
+            assert!(is_internal_host(sneaky), "{sneaky}");
+        }
+        for fine in
+            ["github.com", "objects.githubusercontent.com", "1.1.1.1", "2606:4700:4700::1111", "a1b2.example.org"]
+        {
+            assert!(!is_internal_host(fine), "{fine}");
         }
     }
 

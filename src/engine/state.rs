@@ -100,7 +100,7 @@ impl State {
 /// Which program a step runs: where it was found and its size and modified
 /// time, so an upgraded or swapped compiler rebuilds what it built.
 // ponytail: looks at argv[0] only; a wrapper such as ccache hides the real compiler's upgrade
-fn tool_identity(program: &str) -> String {
+pub fn tool_identity(program: &str) -> String {
     let path = if program.contains(['/', '\\']) {
         Some(PathBuf::from(program))
     } else {

@@ -147,7 +147,19 @@ fn check_no_links(dir: &Path) -> Result<(), String> {
 pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(Plan, Summary), String> {
     let m = crate::manifest::load(root)?;
     crate::lockfile::load(root)?;
-    let plan = plan::plan(&m, root, opts)?;
+    build_manifest(root, &m, opts, jobs, &plan::Extras::default())
+}
+
+/// Plans and runs the build of `m` in `root` (the manifest need not be the
+/// file on disk: a dependency without one gets a made-up manifest).
+pub fn build_manifest(
+    root: &Path,
+    m: &crate::manifest::Manifest,
+    opts: &plan::Options,
+    jobs: Option<usize>,
+    extras: &plan::Extras,
+) -> Result<(Plan, Summary), String> {
+    let plan = plan::plan_ext(m, root, opts, extras)?;
     let mode_dir = root.join(&m.paths.build).join(opts.mode.dir_name());
     // cforge writes and deletes in here, so a link must not lead out of the
     // project. Checked before anything is created, and again after.
@@ -175,7 +187,7 @@ pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(
     // Cleaned against the plan *with* tests, so a build that skips them does
     // not throw their objects away; if that plan cannot be made, clean nothing.
     let everything = plan::Options { mode: opts.mode, standard: opts.standard.clone(), tests: true };
-    if let Ok(full) = plan::plan(&m, root, &everything) {
+    if let Ok(full) = plan::plan_ext(m, root, &everything, extras) {
         remove_stale(&mode_dir.join("obj"), root, &full);
     }
     let flags = crate::flags::get();
