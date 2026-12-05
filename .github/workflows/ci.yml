@@ -63,6 +63,8 @@ jobs:
       - run: cargo test --locked --test libraries -- --ignored --test-threads=1
       # Package, install and uninstall end to end, with a local HTTP server.
       - run: cargo test --locked --test packaging -- --ignored --test-threads=1
+      # publish (dry run), doc (no doxygen) and watch (rebuild on edit) end to end.
+      - run: cargo test --locked --test commands -- --ignored --test-threads=1
 
   # Two gates nothing above covers. Both are cheap and Ubuntu-only: neither
   # is platform-dependent, so paying for them 3x in the matrix buys nothing.
