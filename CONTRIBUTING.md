@@ -11,19 +11,21 @@ cd cforge-cli
 cargo build
 ```
 
-You need Rust **1.85 or newer** (the `rust-version` floor in `Cargo.toml`,
-set by the `zeroize` dependency). A C/C++ compiler is needed to run the
+You need Rust **1.89 or newer** (the `rust-version` floor in `Cargo.toml`,
+set by the `zip` crate, whose older releases have security advisories). A C/C++ compiler is needed to run the
 integration tests, since those build real projects.
 
 ## Before you open a pull request
 
-Run what CI runs. All five must pass:
+Run what CI runs. All seven must pass:
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo test --locked --test scaffold_and_build -- --ignored --test-threads=1
+cargo test --locked --test libraries -- --ignored --test-threads=1
+cargo test --locked --test packaging -- --ignored --test-threads=1
 shellcheck -s sh --severity=warning install.sh && shellcheck --severity=warning uninstall.sh
 ```
 
@@ -32,6 +34,13 @@ project for every language × template combination through the compiled
 binary. It is `#[ignore]`d by default so `cargo test` stays fast, which means
 it is also the one most easily forgotten. Run it if you touched anything
 under `src/templates/` or `src/engine/`.
+
+The libraries suite uses no network: `src/deps/testserver.rs` is a tiny HTTP
+server on 127.0.0.1 (`Reply::Body`, `Redirect`, `Silent`, `Endless`, `Truncated`,
+`Status`) that unit tests use through `cfg(test)` and `tests/libraries.rs`
+includes by path. Tests point `CFORGE_CACHE` at a temp folder and set
+`CFORGE_ALLOW_LOOPBACK_HTTP=1`; GitHub sources are tested by pointing
+`Cache::github_base` at the server.
 
 CI additionally runs `cargo audit` and a `cargo check` pinned to the MSRV.
 
@@ -61,6 +70,10 @@ certain way, write it down — that context is the expensive part.
 | `src/platform.rs` | OS detection, compiler choice, process helpers |
 | `src/templates/` | `c.rs` and `cpp.rs`, each implementing the same five templates |
 | `src/selfmgmt.rs` | `self-update` / `self-uninstall`, checksum verification |
+| `src/depcmd.rs` | `add`, `remove`, `lock`, `sync`, `update`, `tree` |
+| `src/deps/` | Libraries: `fetch.rs` (guarded download), `archive.rs` (safe extraction), `build.rs` (build and cache), `system.rs` (system libraries), `mod.rs` (cache and lock) |
+| `src/package.rs`, `src/install.rs` | `package`; `install`, receipts, `uninstall`, install from source |
+| `src/doctor.rs` | `doctor` checks (`checks()` is unit tested with an injectable `Env`) |
 | `src/sha256.rs` | SHA-256 for release verification and build state (NIST vectors in-file) |
 | `tests/` | Integration tests that scaffold and build real projects |
 

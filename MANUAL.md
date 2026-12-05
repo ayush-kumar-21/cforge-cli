@@ -20,6 +20,7 @@ cforge toolchain use -h    # subcommands have their own help too
 - [cforge.toml](#cforgetoml)
 - [How a project is built](#how-a-project-is-built)
 - [Global options](#global-options)
+- [Libraries](#libraries)
 - [Command reference](#command-reference)
 - [Templates](#templates)
 - [Recipes](#recipes)
@@ -89,8 +90,12 @@ build = "build"
 libs = ["m"]            # every platform
 windows = ["ws2_32"]    # Windows only
 
-[dependencies]          # libraries (next stage)
-[dev-dependencies]
+[dependencies]          # libraries; see 'Libraries'
+zed = { url = "https://example.org/zed-1.0.tar.gz", sha256 = "..." }
+json = { git = "https://github.com/nlohmann/json", tag = "v3.11.3" }
+m = { system = true }
+
+[dev-dependencies]      # linked only for tests
 ```
 
 `[paths]` entries must be plain folder names inside the project: no `..`, no
@@ -138,6 +143,68 @@ your compiler accepts.
 
 ---
 
+## Libraries
+
+### Declaring one
+
+Each entry in `[dependencies]` or `[dev-dependencies]` has exactly one source:
+
+| Source | Form |
+|---|---|
+| GitHub tag | `{ git = "https://github.com/<owner>/<repo>", tag = "<tag>" }` |
+| GitHub commit | `{ git = "https://github.com/<owner>/<repo>", rev = "<40-hex>" }` |
+| Archive | `{ url = "https://...", sha256 = "<64-hex>" }` (`.tar.gz`, `.tgz`, `.zip`) |
+| System | `{ system = true }` |
+
+Names use letters, digits, `_`, `-` and `.`. A dependency may not be named like
+the project, and one name may not appear twice or come from two sources
+(including through another library).
+
+A library that has its own `cforge.toml` builds as that says (it must be
+`kind = "lib"` or `"header-only"`; its `[dependencies]` are built too, at most
+16 levels deep, cycles are errors). Its `[toolchain]` pin is ignored. Any other
+library needs a build table:
+
+```toml
+[dependencies.zed.build]
+sources = ["src/*.c"]   # globs: literal folders and `*` inside a name
+include = ["include"]   # default: its include/ folder, if any
+std = "c11"             # default: the project's default for its language
+```
+
+With no sources and a headers folder it is header-only; sources in the top folder, `src/`, `source/` or `lib/` without a build table are an error. One language per
+library. Headers are added with `-isystem`, so a library's own warnings do not
+reach you.
+
+### Lock file
+
+`cforge.lock` has one entry per library: `name`, `source` (the URL from the
+manifest), `resolved` (tag, commit or URL) and `hash` (SHA-256 of the archive
+bytes, or `"system"`). A hash that does not match is an error, never a silent
+update; a tag that now serves different bytes is reported with both hashes by
+`cforge update`. Commit the file.
+
+### Security rules
+
+- Only `https`. `http` is allowed only to loopback and only with
+  `CFORGE_ALLOW_LOOPBACK_HTTP=1` (for tests). No credentials in URLs.
+- Downloads are limited to 256 MiB, 5 redirects, and timeouts. Redirects never
+  go to `http` or to internal addresses.
+- An internal address (loopback, private, link-local, ...) is allowed only when
+  your own `cforge.toml` writes it out as an IP or `localhost`. A library's
+  dependencies and host names that resolve to one are refused.
+- A proxy named by `HTTPS_PROXY`/`ALL_PROXY` is used and may be on a private
+  address. Through a proxy the proxy resolves library hosts, so cforge's own
+  check of resolved addresses cannot apply to them.
+- Archives are checked before anything is written: no `..`, absolute or drive
+  paths, no reserved Windows names, no symlinks, hard links or special files, no
+  case collisions, limits on size and entry count. Permission bits are reset.
+  Files are written into a private folder and renamed into place.
+- Nothing a library ships is ever run: no build scripts, no configure steps.
+- `.pc` files are read for `-I`, `-L`, `-l` and plain `-D` only; `-D` flags that
+  turn off hardening or assertions are ignored.
+- Cache folders are owner-only on Unix.
+
 ## Global options
 
 Recognized anywhere on the command line, before or after the command word.
@@ -154,6 +221,8 @@ Recognized anywhere on the command line, before or after the command word.
 | `--jobs <n>` | Parallel build jobs. The default is all CPU cores |
 | `--no-color` | Disable ANSI color. `NO_COLOR` in the environment does the same |
 | `--dry-run` | Print what would happen without doing it |
+| `--locked` | Fail if `cforge.lock` is out of date; never write it |
+| `--frozen` | Like `--locked`, and never use the network |
 
 ---
 
@@ -201,8 +270,57 @@ its folder name.
 `--all` removes the whole build folder. It only deletes folders cforge made, and
 refuses a build folder that is a link leaving the project.
 
-**`cforge install`, `cforge package`, `cforge compdb`**: `compdb` writes
-`compile_commands.json`. `install` and `package` are not available yet.
+**`cforge compdb`** writes `compile_commands.json` (library headers included
+once the libraries are in the cache; run `cforge sync` first).
+
+### Package and install
+
+**`cforge package [--profile <name>]`** builds (release by default) and writes
+`build/package/<name>-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows) and a
+`.sha256` file. Inside `<name>-<version>/`: `bin/` programs, `lib/` the static
+library (`kind = "lib"`), `include/` public headers (`lib` and `header-only`),
+`LICENSE*` and `README*`. Entries are sorted with fixed times and modes, so the
+same inputs give the same bytes. Tests and build files are never included.
+It fails with "nothing to ship" when there is nothing to put in.
+
+**`cforge install [--prefix <dir>] [--force]`** builds (release) and copies
+programs to `<prefix>/bin`, the library to `<prefix>/lib`, headers to
+`<prefix>/include`, LICENSE/README to `<prefix>/share/doc/<name>`. The default
+prefix is `~/.local` (Windows: `%LOCALAPPDATA%\Programs\cforge`); `CFORGE_PREFIX`
+changes it. A file that exists and was not installed by cforge is never
+replaced without `--force`; nothing is written through a link; files are
+written to a temporary name and renamed; a failed install removes what it
+created. A receipt in `<prefix>/share/cforge/receipts/<name>.toml` lists every
+file with its SHA-256.
+
+**`cforge install --git <url> (--tag <t> | --rev <sha>)`** or **`--url <url> --sha256 <hex>`**
+(with `--bin <name>` to pick one program) downloads, verifies, builds and
+installs a program. The project must have a `cforge.toml` with `kind = "bin"`
+(a library is refused: use `cforge add`). Its `[toolchain]` pin is ignored, its
+libraries are fetched under the same rules as yours except that none of them
+counts as one you named yourself (so a library cannot point the build at an
+internal host), and the archive's SHA-256 is printed and recorded.
+
+**`cforge uninstall <name> [--prefix <dir>]`** removes the files in the receipt
+whose contents still match; files you changed are kept and reported.
+
+**`cforge doctor`** checks the compilers and the project's standard, `ar`, that
+the cache is writable, that `cforge.lock` covers `cforge.toml`, that libraries
+are in the cache (`cforge sync`) and system libraries are found, `git`, and
+(once something was installed) that `<prefix>/bin` is on `PATH`. It exits 1
+when something is a problem, 0 when there are only warnings.
+
+### Libraries
+
+**`cforge add <name> --git <url> (--tag <t> | --rev <sha>)`**, **`--url <url> --sha256 <hex>`**
+or **`--system`** adds a library (`--dev` for tests only), fetches and locks it;
+the manifest changes only if that worked. **`cforge remove <name>`** drops it
+from `cforge.toml` and `cforge.lock` (the shared cache keeps its files).
+**`cforge lock`** fetches whatever the lock does not cover. **`cforge sync`**
+fetches and builds every library for the current mode (`--release` honoured) so
+later builds need no network. **`cforge update [name]`** fetches again and
+relocks. **`cforge tree`** prints the project and its libraries, transitive
+ones indented. The cache location is `CFORGE_CACHE`, else the OS cache folder.
 
 ### Language standard
 
@@ -223,9 +341,13 @@ while it is still pinned.
 ### Code tools
 
 **`cforge generate <name>`** creates an empty `src/<name>.c` or `.cpp`.
-**`cforge fmt [path...]`** runs `clang-format -i`, and **`cforge lint [path...]`**
-runs `clang-tidy`, over `src`, `include` and `tests` by default (`format` is the
-older name for `fmt`).
+**`cforge fmt [--check] [path...]`** runs `clang-format -i` (`--check` only
+reports and exits 1 if a file would change), and **`cforge lint [path...]`**
+runs `clang-tidy` with the project's real compile commands (library headers
+included; the database goes to the build folder). Both default to `src`,
+`include` and `tests`, skipping hidden folders and the build folder (`format` is
+the older name for `fmt`). A missing tool prints one install hint; cforge does
+not install it for you.
 
 ### Tool management
 
@@ -234,8 +356,8 @@ cforge and its PATH entry; your projects are untouched.
 
 ### Not available yet
 
-`add`, `remove`, `lock`, `sync`, `update`, `install` and `package` print
-"not available yet". Objective-C, Objective-C++, `new-rust-app` and `bindings`
+`bindings` prints "not available". `list`, `search` and `deps`
+are gone (use `cforge tree` and `cforge add`). Objective-C, Objective-C++, `new-rust-app` and `bindings`
 were removed for now. `lang` and `config` are gone: the language and folders live
 in `cforge.toml`.
 
@@ -284,5 +406,9 @@ cforge migrate                              # move an older project over
 | Standard not supported | `cforge std list`, then `cforge std <lower value>` or upgrade the compiler |
 | Stale or confusing build errors | `cforge clean --all`, then `cforge build` |
 | Editor sees no include paths | `cforge compdb` |
+| `cforge.lock is out of date` | `cforge lock`, then commit it (with `--locked`/`--frozen` it is never changed for you) |
+| `does not match` a hash | The archive changed since it was locked. Check why, then `cforge update <name>` |
+| `needs --frozen ... not in the cache` | Run `cforge sync` once while online |
+| System library not found | Install it with your package manager (cforge prints a hint); cforge never installs it |
 
 Add `-vv` to any command to echo every compiler command.

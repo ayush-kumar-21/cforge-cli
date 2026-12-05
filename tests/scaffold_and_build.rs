@@ -273,11 +273,9 @@ fn migrate_converts_an_old_project_and_it_then_builds() {
 #[test]
 fn commands_for_later_stages_say_so_instead_of_failing_oddly() {
     let base = scratch_dir("later");
-    for cmd in ["add", "package", "install"] {
-        let out = run(&base, &[cmd, "x"]);
-        assert_eq!(out.status.code(), Some(1), "{cmd}");
-        assert!(text(&out.stderr).contains("not available yet"), "{cmd}: {}", text(&out.stderr));
-    }
+    let out = run(&base, &["bindings", "x"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("not available"), "{}", text(&out.stderr));
     let out = run(&base, &["new-objc-app", "x"]);
     assert!(text(&out.stderr).contains("not supported"), "{}", text(&out.stderr));
 }

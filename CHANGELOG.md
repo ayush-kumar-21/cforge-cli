@@ -26,8 +26,21 @@ the OS package managers are no longer used for building.
 - **Removed for now:** Objective-C, Objective-C++, `new-rust-app`, the FFI
   `bindings`, `--lib-type shared`, `lang`, `config`, and `generate --template`
   (use `new --template`).
-- **Not available yet:** `add`, `remove`, `lock`, `sync`, `update` (libraries are
-  the next stage), `install` and `package`. cforge says so when you run them.
+- **Libraries.** `add`, `remove`, `lock`, `sync`, `update` and `tree`: libraries
+  are source archives (a GitHub tag or commit, an https URL with a SHA-256, or a
+  system library), verified against `cforge.lock`, built as cached static
+  libraries shared by all projects, and linked. `--locked` and `--frozen` for
+  CI. Hardened like uv: https only, hashes, redirect and DNS checks against
+  internal hosts, safe extraction with limits, and nothing a library ships is
+  ever run. Needs Rust 1.89 to build cforge.
+- **Package and install.** `package` writes a reproducible `.tar.gz`/`.zip` of
+  programs, library, headers, license and readme with a `.sha256`. `install`
+  puts a project (or a program built from a GitHub tag/commit or a hashed
+  archive) under a prefix with a receipt; `uninstall` removes exactly that.
+  `doctor` checks the archiver, cache, lock, libraries and PATH and exits 1 on
+  problems. `fmt --check`; `lint` and `compdb` see library headers; `fmt` and
+  `lint` no longer install tools for you. The last CMake wording is gone from
+  the code. `list`, `search` and `deps` are gone; use `tree` and `add`.
 - **Security.** `cforge.toml` is treated as untrusted input: folders and the
   project name are validated, compiler pins can't carry arguments or point into
   the project, `clean` only deletes folders cforge made, and the build folder

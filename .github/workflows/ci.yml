@@ -59,6 +59,10 @@ jobs:
       # what actually exercises the Windows (Winsock) code paths, which
       # nothing else in CI touches.
       - run: cargo test --locked --test scaffold_and_build -- --ignored --test-threads=1
+      # Libraries end to end: a real compiler and a local HTTP server, no network.
+      - run: cargo test --locked --test libraries -- --ignored --test-threads=1
+      # Package, install and uninstall end to end, with a local HTTP server.
+      - run: cargo test --locked --test packaging -- --ignored --test-threads=1
 
   # Two gates nothing above covers. Both are cheap and Ubuntu-only: neither
   # is platform-dependent, so paying for them 3x in the matrix buys nothing.
@@ -89,7 +93,7 @@ jobs:
       # a claim in a manifest that nothing ever tests — it drifts upward the
       # first time anyone uses a newer std API, and users on an older
       # toolchain find out instead of CI.
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.89.0
 
       - run: cargo check --all-targets --locked
 

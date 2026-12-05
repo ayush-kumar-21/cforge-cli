@@ -126,7 +126,7 @@ fn install_native(lang: &str, compiler: Option<&str>, version: Option<&str>) {
 }
 
 /// Resolves a compiler *family* (as typed by the user, or read back from
-/// toolchain.txt) to the actual binary cmake should invoke for `lang`.
+/// toolchain.txt) to the actual binary the build should invoke for `lang`.
 /// A family name alone is ambiguous in two ways: it doesn't say which
 /// language binary you want (gcc's C++ counterpart is g++, not gcc), and
 /// on macOS "gcc"/"g++" are themselves aliases for Apple clang unless

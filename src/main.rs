@@ -1,12 +1,16 @@
 mod build;
 mod codetools;
 mod color;
+mod depcmd;
+mod deps;
 mod doctor;
 mod engine;
 mod flags;
+mod install;
 mod lockfile;
 mod manifest;
 mod migrate;
+mod package;
 mod platform;
 mod project;
 mod selfmgmt;
@@ -34,6 +38,23 @@ pub fn usage() -> ! {
     row("run", "<target> [-- <args>...]", "Build and run a program; args after -- go to it");
     row("test", "[filter]", "Build and run the programs in tests/");
     row("clean", "[--all]", "Remove this mode's build output (--all removes every mode)");
+    println!();
+    println!("LIBRARIES");
+    row("add", "<name> <source> [--dev]", "Add a library: --git <url> --tag|--rev, --url <url> --sha256, or --system");
+    row("remove", "<name>", "Remove a library from cforge.toml and cforge.lock");
+    row("lock", "", "Fetch and record whatever cforge.lock does not cover yet");
+    row("sync", "", "Fetch and build every library so later builds need no network");
+    row("update", "[name]", "Fetch libraries again and relock them");
+    row("tree", "", "Show the project and its libraries");
+    println!();
+    println!("PACKAGING");
+    row("package", "", "Archive the built programs, library and headers (release by default)");
+    row(
+        "install",
+        "[--prefix <dir>] [--force]",
+        "Copy the built programs, library and headers under a prefix (default ~/.local)",
+    );
+    row("uninstall", "<name> [--prefix <dir>]", "Remove what 'install' put there (files you changed are kept)");
     println!();
     println!("LANGUAGE STANDARD");
     row("std", "<value>", "Set the project's standard, e.g. c++20 or c17");
@@ -68,6 +89,8 @@ pub fn usage() -> ! {
     row("--jobs <n>", "", "Parallel build jobs");
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
     row("--dry-run", "", "Print actions without executing them");
+    row("--locked", "", "Fail if cforge.lock is out of date; never write it");
+    row("--frozen", "", "Like --locked, and never use the network");
     println!();
     println!("Older names still work: new-c-app, new-cpp-app, format, and the templates");
     println!("cli, lib, header-lib, test, server.");
@@ -180,6 +203,32 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("toolchain", Some("list")) => Some("Usage: cforge toolchain list\n\nShows detected compilers and the project's pin."),
         ("toolchain", Some("default")) => Some("Usage: cforge toolchain default\n\nRemoves the project's compiler pin."),
         ("toolchain", _) => Some("Usage: cforge toolchain list|install|use|default|remove ..."),
+        ("add", _) => Some(
+            "Usage: cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>) [--dev]\n       \
+             cforge add <name> --url <https url> --sha256 <hex> [--dev]\n       \
+             cforge add <name> --system [--dev]\n\n\
+             Fetches and locks the library, then adds it to cforge.toml (nothing changes if that fails).\n\
+             Git sources are GitHub only and always a tag or commit. --dev: linked only for tests.",
+        ),
+        ("remove", _) => Some("Usage: cforge remove <name>\n\nRemoves it from cforge.toml and cforge.lock. The shared cache keeps its files."),
+        ("lock", _) => Some("Usage: cforge lock\n\nFetches and records what cforge.lock does not cover yet."),
+        ("sync", _) => Some("Usage: cforge sync [--release]\n\nFetches and builds every library (tests' included) for the mode."),
+        ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
+        ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
+        ("install", _) => Some(
+            "Usage: cforge install [--prefix <dir>] [--force]\n\n\
+             Builds (release) and copies programs to <prefix>/bin, the library to <prefix>/lib, headers to\n\
+             <prefix>/include, and LICENSE/README to <prefix>/share/doc/<name>. Default prefix: ~/.local\n\
+             (Windows: %LOCALAPPDATA%\\Programs\\cforge). A file cforge did not install is never replaced\n\
+             unless you pass --force. A receipt in <prefix>/share/cforge/receipts lets 'uninstall' undo it.",
+        ),
+        ("uninstall", _) => Some("Usage: cforge uninstall <name> [--prefix <dir>]\n\nRemoves the files 'install' put there, except ones you changed since."),
+        ("package", _) => Some(
+            "Usage: cforge package [--profile <name>]\n\n\
+             Builds (release unless told otherwise) and writes build/package/<name>-<version>-<os>-<arch>.tar.gz\n\
+             (.zip on Windows) and a .sha256 file: programs in bin/, the library in lib/, public headers in\n\
+             include/, plus LICENSE and README. The same inputs give the same bytes.",
+        ),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) | ("format", _) => Some("Usage: cforge fmt [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests)."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: src, include, tests)."),
@@ -241,6 +290,41 @@ fn install_broken_pipe_hook() {
 /// A command that existed in an older cforge and is not in this one (yet).
 fn unavailable(cmd: &str, why: &str) -> ! {
     die(&format!("'{cmd}' is {why}"))
+}
+
+/// `add`, `remove`, `lock`, `sync`, `update` and `tree`.
+fn dependency_command(cmd: &str, args: &[String]) {
+    use deps::Cache;
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let f = flags::get();
+    let policy = deps::Policy::from_flags();
+    let mut cache = Cache::standard();
+    cache.offline = policy == deps::Policy::Frozen;
+    if policy != deps::Policy::Update && matches!(cmd, "add" | "remove" | "lock" | "update") {
+        let flag = if f.frozen { "--frozen" } else { "--locked" };
+        die(&format!("'{cmd}' changes cforge.toml or cforge.lock, which {flag} forbids"));
+    }
+    if f.dry_run && cmd != "tree" {
+        platform::status(&format!("+ cforge {cmd} (dry run: nothing is fetched or written)"));
+        return;
+    }
+    let result = match cmd {
+        "add" => match depcmd::parse_add(args) {
+            Ok((d, dev)) => depcmd::add(&root, &cache, d, dev),
+            Err(e) => usage_error(&e),
+        },
+        "remove" => match args {
+            [name] => depcmd::remove(&root, name),
+            _ => usage_error("usage: cforge remove <name>"),
+        },
+        "lock" => depcmd::lock(&root, &cache),
+        "update" => depcmd::update(&root, &cache, args),
+        "sync" => depcmd::sync(&root, &cache, f.mode(), policy),
+        _ => depcmd::tree(&root, &cache).map(|t| println!("{t}")),
+    };
+    if let Err(e) = result {
+        die(&e);
+    }
 }
 
 fn die(msg: &str) -> ! {
@@ -343,12 +427,27 @@ fn main() {
         }
         "test" => build::test_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
-        "install" | "package" | "bindings" => {
-            unavailable(cmd, "not available yet in this version (it is coming back without CMake)")
+        "package" => {
+            if let Err(e) = package::cmd() {
+                die(&e);
+            }
         }
-        "add" | "remove" | "list" | "search" | "deps" | "lock" | "sync" | "update" => {
-            unavailable(cmd, "not available yet in this version (libraries are the next stage)")
+        "install" => {
+            if let Err(e) = install::install_project(args) {
+                die(&e);
+            }
         }
+        "uninstall" => {
+            if let Err(e) = install::uninstall_cmd(args) {
+                die(&e);
+            }
+        }
+        "bindings" => unavailable(cmd, "not available in this version"),
+        "list" | "search" | "deps" => unavailable(
+            cmd,
+            "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",
+        ),
+        "add" | "remove" | "lock" | "sync" | "update" | "tree" => dependency_command(cmd, args),
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),

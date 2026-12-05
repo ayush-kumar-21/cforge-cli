@@ -1,6 +1,6 @@
-//! `cforge format`/`lint`/`compdb`: thin wrappers around clang-format,
-//! clang-tidy, and the same CMake setup `build` uses.
-use crate::platform::{self, command_exists, install_pkg};
+//! `cforge fmt`/`lint`/`compdb`: thin wrappers around clang-format and
+//! clang-tidy, fed with the same compile commands `build` runs.
+use crate::platform::{self, command_exists};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,27 +8,31 @@ const SOURCE_EXTS: &[&str] = &["c", "cpp", "cc", "cxx", "h", "hpp"];
 
 /// Default roots when no paths are given: the project's source, header and
 /// test folders from cforge.toml.
-fn default_roots() -> Vec<PathBuf> {
-    match crate::manifest::load(Path::new(".")) {
+fn default_roots(root: &Path) -> Vec<PathBuf> {
+    match crate::manifest::load(root) {
         Ok(m) => [m.paths.src, m.paths.include, m.paths.tests].into_iter().map(PathBuf::from).collect(),
         Err(_) => ["src", "include", "tests"].map(PathBuf::from).to_vec(),
     }
 }
 
-/// Recursive: sources may sit in subfolders of src/.
-fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
-    let roots: Vec<PathBuf> =
-        if paths.is_empty() { default_roots() } else { paths.iter().map(PathBuf::from).collect() };
-
+/// Recursive: sources may sit in subfolders of src/. With no paths given, hidden
+/// folders and any folder named like the build folder are skipped.
+fn collect_source_files_in(root: &Path, paths: &[String]) -> Vec<PathBuf> {
+    let given = !paths.is_empty();
+    let build = crate::manifest::load(root).map(|m| m.paths.build).unwrap_or_else(|_| "build".into());
+    let roots: Vec<PathBuf> = if given { paths.iter().map(PathBuf::from).collect() } else { default_roots(root) };
+    let enter =
+        |p: &Path| given || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && n != build);
     let mut files = Vec::new();
     let mut visited = Default::default();
-    for root in &roots {
-        if root.is_file() {
-            files.push(root.clone());
+    for r in &roots {
+        let r = root.join(r);
+        if r.is_file() {
+            files.push(r);
             continue;
         }
         let mut found = Vec::new();
-        crate::build::walk_files(root, &|_| true, &mut visited, &mut found);
+        crate::build::walk_files(&r, &enter, &mut visited, &mut found);
         files.extend(
             found
                 .into_iter()
@@ -38,6 +42,57 @@ fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     files.sort();
     files.dedup();
     files
+}
+
+fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
+    let root = Path::new(".");
+    collect_source_files_in(root, paths).into_iter().map(|p| tool_arg_path(root, p)).collect()
+}
+
+/// A path as the tools get it: always `./`-prefixed when relative, so no file
+/// name can read as an option (`-x`) or a response file (`@x`).
+fn tool_arg_path(root: &Path, p: PathBuf) -> PathBuf {
+    let rel = p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p);
+    if rel.is_absolute() {
+        rel
+    } else {
+        Path::new(".").join(rel)
+    }
+}
+
+/// One line saying how to get a missing tool; nothing is installed for you.
+fn need_tool(tool: &str) {
+    if command_exists(tool) {
+        return;
+    }
+    let how = match platform::os() {
+        platform::Os::Macos => format!("brew install {}", if tool == "clang-format" { "clang-format" } else { "llvm" }),
+        platform::Os::Windows => "winget install LLVM.LLVM".to_string(),
+        _ => format!("apt install {tool}  (or your distribution's package for it)"),
+    };
+    eprintln!("{} {tool} was not found. Install it, for example: {how}", crate::color::red_err("error:"));
+    std::process::exit(1);
+}
+
+/// The plan with the libraries' headers added, as far as the cache holds them.
+fn plan_for_tools(
+    root: &Path,
+    m: &crate::manifest::Manifest,
+    opts: &crate::engine::plan::Options,
+) -> Result<crate::engine::plan::Plan, String> {
+    let lock = crate::lockfile::load(root).unwrap_or_else(|_| crate::lockfile::Lock::empty());
+    let (deps, missing) = crate::deps::build::cached_headers(&crate::deps::Cache::standard(), m, &lock);
+    if !missing.is_empty() {
+        eprintln!("note: {} not in the cache; run `cforge sync` so their headers are found", missing.join(", "));
+    }
+    crate::engine::plan::plan_ext(m, root, opts, &crate::engine::plan::Extras { deps, ..Default::default() })
+}
+
+/// `clang-format` arguments: rewrite in place, or with `check` only report.
+fn format_args(check: bool, files: &[PathBuf]) -> Vec<String> {
+    let mut args: Vec<String> = if check { vec!["--dry-run".into(), "-Werror".into()] } else { vec!["-i".into()] };
+    args.extend(files.iter().map(|p| p.display().to_string()));
+    args
 }
 
 /// compile_commands.json for the planned compile steps.
@@ -69,32 +124,36 @@ pub fn compdb() {
     });
     let f = crate::flags::get();
     let opts = crate::engine::plan::Options { mode: f.mode(), standard: f.std, tests: true };
-    let plan = crate::engine::plan::plan(&m, &root, &opts).unwrap_or_else(|e| {
+    let plan = plan_for_tools(&root, &m, &opts).unwrap_or_else(|e| {
         eprintln!("Error: {e}");
         std::process::exit(1);
     });
     if f.dry_run {
         return;
     }
-    fs::write("compile_commands.json", compile_commands_json(&root, &plan)).unwrap_or_else(|e| {
+    crate::install::write_atomic(
+        Path::new("compile_commands.json"),
+        compile_commands_json(&root, &plan).as_bytes(),
+        false,
+    )
+    .unwrap_or_else(|e| {
         eprintln!("Error: could not write compile_commands.json: {e}");
         std::process::exit(1);
     });
     platform::status("Wrote compile_commands.json");
 }
 
-pub fn format(paths: &[String]) {
-    if !command_exists("clang-format") {
-        install_pkg("clang-format");
-    }
-    let files = collect_source_files(paths);
+pub fn format(args: &[String]) {
+    let check = args.iter().any(|a| a == "--check");
+    let paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
+    need_tool("clang-format");
+    let files = collect_source_files(&paths);
     if files.is_empty() {
         platform::status("No source files found to format.");
         return;
     }
     let f = crate::flags::get();
-    let mut args = vec!["-i".to_string()];
-    args.extend(files.iter().map(|p| p.display().to_string()));
+    let args = format_args(check, &files);
     if f.verbose >= 2 || f.dry_run {
         println!("+ clang-format {}", args.join(" "));
     }
@@ -103,27 +162,54 @@ pub fn format(paths: &[String]) {
     }
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if !platform::run("clang-format", &arg_refs) {
+        if check {
+            eprintln!("{} some files are not formatted; run `cforge fmt`", crate::color::red_err("error:"));
+        }
         std::process::exit(1);
     }
-    platform::status("Formatted.");
+    platform::status(if check { "All files are formatted." } else { "Formatted." });
 }
 
 pub fn lint(paths: &[String]) {
-    if !command_exists("clang-tidy") {
-        install_pkg("clang-tidy");
-    }
-    if !Path::new("compile_commands.json").is_file() {
-        compdb();
+    need_tool("clang-tidy");
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let m = crate::manifest::load(&root).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    let f = crate::flags::get();
+    let opts = crate::engine::plan::Options { mode: f.mode(), standard: f.std, tests: true };
+    let plan = plan_for_tools(&root, &m, &opts).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    // The database lives in the build folder, not in the project's root.
+    let dir = root.join(&m.paths.build);
+    if !f.dry_run {
+        let write = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
+            crate::install::write_atomic(
+                &dir.join("compile_commands.json"),
+                compile_commands_json(&root, &plan).as_bytes(),
+                false,
+            )
+        });
+        if let Err(e) = write {
+            eprintln!("Error: could not write {}: {e}", dir.join("compile_commands.json").display());
+            std::process::exit(1);
+        }
     }
     let files = collect_source_files(paths);
     if files.is_empty() {
         platform::status("No source files found to lint.");
         return;
     }
+    let dir_str = dir.display().to_string();
     let mut ok = true;
     for file in &files {
         let path_str = file.display().to_string();
-        if !platform::run("clang-tidy", &["-p", ".", &path_str]) {
+        if f.dry_run {
+            println!("+ clang-tidy -p {dir_str} {path_str}");
+        } else if !platform::run("clang-tidy", &["-p", &dir_str, &path_str]) {
             ok = false;
         }
     }
@@ -153,5 +239,83 @@ mod tests {
         assert!(json.contains("\"directory\": \"/p\""), "{json}");
         assert!(json.contains("\\\"src/my file.c\\\""), "{json}");
         assert_eq!(json.matches("\"file\"").count(), 1, "link steps are not compile commands");
+    }
+
+    fn tree(label: &str, files: &[&str]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cforge_tools_{label}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::manifest::Manifest::new("demo", crate::manifest::Lang::C, crate::manifest::Kind::Bin, None)
+            .save(&d)
+            .unwrap();
+        for f in files {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "int x;\n").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn fmt_default_paths_skip_hidden_and_build_folders() {
+        let d = tree("fmtroots", &["src/a.c", "src/build/b.c", "src/.hidden/c.c", "include/h.h", "tests/t/main.c"]);
+        let names: Vec<String> = collect_source_files_in(&d, &[])
+            .iter()
+            .map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(names, ["include/h.h", "src/a.c", "tests/t/main.c"]);
+        let explicit = collect_source_files_in(&d, &["src/build".to_string()]);
+        assert_eq!(explicit.len(), 1, "an explicit path is honoured");
+    }
+
+    #[test]
+    fn file_names_are_never_read_by_the_tools_as_options_or_response_files() {
+        let root = Path::new(".");
+        for name in ["-x.c", "@list.c", "src/a.c", "./-x.c"] {
+            let got = tool_arg_path(root, PathBuf::from(name));
+            assert!(got.starts_with("."), "{name} -> {got:?}");
+            assert!(!got.to_string_lossy().starts_with(['-', '@']), "{got:?}");
+        }
+        assert_eq!(tool_arg_path(root, PathBuf::from("./src/a.c")), PathBuf::from("./src/a.c"));
+    }
+
+    #[test]
+    fn fmt_check_reports_instead_of_rewriting() {
+        let files = [PathBuf::from("a.c")];
+        assert_eq!(format_args(true, &files), ["--dry-run", "-Werror", "a.c"]);
+        assert_eq!(format_args(false, &files), ["-i", "a.c"]);
+    }
+
+    #[test]
+    fn compile_commands_include_library_headers_as_isystem() {
+        use crate::deps::testserver::{tar_gz, Reply, Server};
+        let s = Server::start();
+        let toml = "[project]\nname = \"zl\"\nlanguage = \"c\"\nkind = \"lib\"\n";
+        let bytes = tar_gz(&[("cforge.toml", toml.as_bytes()), ("src/z.c", b"int z;\n"), ("include/z.h", b"int z;\n")]);
+        s.route("/zl.tgz", Reply::Body(bytes.clone()));
+        let d = tree("compdb", &["src/main.c"]);
+        let dep = crate::manifest::Dependency {
+            name: "zl".into(),
+            source: crate::manifest::Source::Url { url: s.url("/zl.tgz"), sha256: crate::sha256::hex(&bytes) },
+            build: None,
+        };
+        let mut m = crate::manifest::load(&d).unwrap();
+        m.add_dependency(false, &dep);
+        m.save(&d).unwrap();
+        let cache = crate::deps::Cache::at(&d.join("cache"));
+        let lock = crate::deps::lock(&cache, &m, &d, None).unwrap();
+        let (deps, missing) = crate::deps::build::cached_headers(&cache, &m, &lock);
+        assert!(missing.is_empty(), "{missing:?}");
+        let opts = crate::engine::plan::Options { mode: crate::flags::Profile::Debug, standard: None, tests: true };
+        let plan =
+            crate::engine::plan::plan_ext(&m, &d, &opts, &crate::engine::plan::Extras { deps, ..Default::default() })
+                .unwrap();
+        let json = compile_commands_json(&d, &plan);
+        let json = json.replace("\\\\", "/");
+        assert!(json.contains("-isystem ") && json.contains("/include -MMD"), "{json}");
+        // not in the cache: reported, not an error
+        let other = crate::deps::Cache::at(&d.join("empty"));
+        let (none, missing) = crate::deps::build::cached_headers(&other, &m, &lock);
+        assert!(none.is_empty() && missing == ["zl"]);
     }
 }
