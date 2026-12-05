@@ -213,6 +213,7 @@ mod tests {
 
     enum E<'a> {
         File(&'a str, &'a [u8]),
+        #[cfg(unix)]
         Exec(&'a str, &'a [u8]),
         Dir(&'a str),
         Symlink(&'a str, &'a str),
@@ -229,6 +230,7 @@ mod tests {
                 let mut h = tar::Header::new_gnu();
                 let (name, ty, data, mode, link): (&str, tar::EntryType, &[u8], u32, Option<&str>) = match e {
                     E::File(n, d) => (n, tar::EntryType::Regular, d, 0o644, None),
+                    #[cfg(unix)]
                     E::Exec(n, d) => (n, tar::EntryType::Regular, d, 0o4755, None),
                     E::Dir(n) => (n, tar::EntryType::Directory, &[], 0o755, None),
                     E::Symlink(n, t) => (n, tar::EntryType::Symlink, &[], 0o777, Some(t)),
