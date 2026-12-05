@@ -37,6 +37,8 @@ pub fn usage() -> ! {
     row("build", "[target...]", "Build everything (or check the named targets exist)");
     row("run", "<target> [-- <args>...]", "Build and run a program; args after -- go to it");
     row("test", "[filter]", "Build and run the programs in tests/");
+    row("check", "", "Compile every source without linking, to find errors fast");
+    row("bench", "[filter]", "Build (release) and run the programs in benches/");
     row("clean", "[--all]", "Remove this mode's build output (--all removes every mode)");
     println!();
     println!("LIBRARIES");
@@ -171,6 +173,17 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
             "Usage: cforge run <target> [-- <args>...]\n\n\
              Builds, then runs a program. Arguments after -- are forwarded to it; its\n\
              exit code becomes cforge's exit code. A test program is run by its folder name.",
+        ),
+        ("check", _) => Some(
+            "Usage: cforge check\n\n\
+             Compiles every source file (programs, libraries, tests and benchmarks) without archiving or\n\
+             linking, so errors show up sooner than with 'build'. Nothing is run.",
+        ),
+        ("bench", _) => Some(
+            "Usage: cforge bench [filter]\n\n\
+             Builds (release unless --profile says otherwise) and runs every program in benches/<name>/\n\
+             (one program per folder) from the project root. filter keeps benchmarks whose name contains it.\n\
+             A benchmark fails if it exits non-zero. 'build' and 'test' never build benchmarks.",
         ),
         ("test", _) => Some(
             "Usage: cforge test [filter]\n\n\
@@ -426,6 +439,8 @@ fn main() {
             build::run_cmd(target, &program_args);
         }
         "test" => build::test_cmd(args.first().map(|s| s.as_str())),
+        "check" => build::check_cmd(),
+        "bench" => build::bench_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
         "package" => {
             if let Err(e) = package::cmd() {

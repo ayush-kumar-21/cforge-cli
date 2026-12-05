@@ -148,7 +148,13 @@ pub fn cmd() -> Result<(), String> {
     let m = crate::manifest::load(&root)?;
     let f = crate::flags::get();
     let mode = f.profile.unwrap_or(Profile::Release);
-    let opts = crate::engine::plan::Options { mode, standard: f.std.clone(), tests: false };
+    let opts = crate::engine::plan::Options {
+        mode,
+        standard: f.std.clone(),
+        tests: false,
+        benches: false,
+        compile_only: false,
+    };
     if f.dry_run {
         let plan = crate::engine::plan::plan(&m, &root, &opts)?;
         for (_, rel, _) in shipped(&root, &m, mode, &plan)?.files {
@@ -193,6 +199,7 @@ mod tests {
             name: n.into(),
             output: PathBuf::from(o),
             is_test: test,
+            is_bench: false,
             is_bin: bin,
         };
         let targets = match kind {

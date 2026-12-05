@@ -269,3 +269,24 @@ fn commands_for_later_stages_say_so_instead_of_failing_oddly() {
     let out = run(&base, &["new-objc-app", "x"]);
     assert!(text(&out.stderr).contains("not supported"), "{}", text(&out.stderr));
 }
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn check_finds_errors_without_linking_and_bench_runs_benches() {
+    let base = scratch_dir("checkbench");
+    assert_ok(&run(&base, &["new", "p", "--lang", "c", "--template", "console-app"]), "new");
+    let p = base.join("p");
+    assert_ok(&run(&p, &["check"]), "check");
+    assert!(!p.join("build/debug/p").exists() && !p.join("build/debug/p.exe").exists(), "check must not link");
+    write(&p.join("benches/speed/main.c"), "#include <stdio.h>\nint main(void) { puts(\"ran-speed\"); return 0; }\n");
+    let out = run(&p, &["bench"]);
+    assert_ok(&out, "bench");
+    let o = text(&out.stdout);
+    assert!(o.contains("BENCH speed") && o.contains("ran-speed"), "{o}");
+    assert!(p.join("build/release").exists(), "bench builds release by default");
+    // a normal build and test never build or run benchmarks
+    assert!(text(&run(&p, &["test"]).stdout).contains("No tests found"));
+    write(&p.join("src/main.c"), "int main(void) { return ; ;; \n");
+    let out = run(&p, &["check"]);
+    assert!(!out.status.success() && text(&out.stderr).contains("error"), "{}", text(&out.stderr));
+}

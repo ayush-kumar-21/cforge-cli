@@ -32,14 +32,18 @@ fn load_manifest(root: &Path) -> Manifest {
 
 fn options(tests: bool) -> plan::Options {
     let f = flags::get();
-    plan::Options { mode: f.mode(), standard: f.std, tests }
+    plan::Options { mode: f.mode(), standard: f.std, tests, benches: false, compile_only: false }
 }
 
 /// Plans and builds the project in the current folder. Under `--dry-run`
 /// it prints the commands instead and stops.
 fn build_project(tests: bool) -> (PathBuf, plan::Plan) {
+    build_with(options(tests), "Built")
+}
+
+/// `build_project` for explicit options; `verb` starts the summary line.
+fn build_with(opts: plan::Options, verb: &str) -> (PathBuf, plan::Plan) {
     let root = project_root();
-    let opts = options(tests);
     let m = load_manifest(&root); // a clear message before the engine's own
     if flags::get().dry_run {
         let plan = plan::plan(&m, &root, &opts).unwrap_or_else(|e| fail(&e));
@@ -51,7 +55,7 @@ fn build_project(tests: bool) -> (PathBuf, plan::Plan) {
     crate::toolchain::ensure_compiler_selected();
     match engine::exec::build(&root, &opts, None) {
         Ok((plan, summary)) => {
-            platform::status(&format!("Built: {} step(s) run, {} up to date.", summary.ran, summary.skipped));
+            platform::status(&format!("{verb}: {} step(s) run, {} up to date.", summary.ran, summary.skipped));
             (root, plan)
         }
         Err(e) => fail(&e),
@@ -92,6 +96,45 @@ pub fn run_cmd(target: &str, args: &[String]) {
     match Command::new(root.join(&t.output)).args(args).status() {
         Ok(s) => std::process::exit(s.code().unwrap_or(1)),
         Err(e) => fail(&format!("could not run {}: {e}", t.output.display())),
+    }
+}
+
+/// `cforge check`: compiles every source (tests and benchmarks too) without
+/// archiving or linking, so errors show up faster than with `build`.
+// ponytail: libraries are still built in full (cached); only the project itself skips linking
+pub fn check_cmd() {
+    build_with(plan::Options { benches: true, compile_only: true, ..options(true) }, "Checked");
+}
+
+/// `cforge bench [filter]`: builds the programs in benches/ (release unless
+/// `--profile` says otherwise) and runs each one from the project root.
+pub fn bench_cmd(filter: Option<&str>) {
+    let f = flags::get();
+    let opts = plan::Options { mode: f.profile.unwrap_or(Profile::Release), benches: true, ..options(false) };
+    let (root, plan) = build_with(opts, "Built");
+    let benches: Vec<&plan::Target> =
+        plan.targets.iter().filter(|t| t.is_bench && filter.is_none_or(|f| t.name.contains(f))).collect();
+    if benches.is_empty() {
+        platform::status("No benchmarks found. Put each benchmark program in its own folder under benches/.");
+        return;
+    }
+    let mut failed = 0;
+    for t in benches {
+        println!("BENCH {}", t.name);
+        match Command::new(root.join(&t.output)).current_dir(&root).status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                failed += 1;
+                println!("FAIL {} (exit {})", t.name, s.code().map_or("signal".to_string(), |c| c.to_string()));
+            }
+            Err(e) => {
+                failed += 1;
+                println!("FAIL {} ({e})", t.name);
+            }
+        }
+    }
+    if failed > 0 {
+        std::process::exit(1);
     }
 }
 
