@@ -326,6 +326,12 @@ also forbids the network (for CI).
   ```
   A library with only headers needs none of this; one that ships sources but no
   `cforge.toml` (like fmt) is refused until you add the table.
+- **What this does not do (yet).** Libraries are compiled on your machine the
+  first time (then cached and shared between your projects; there are no
+  prebuilt binaries to download), and a library that needs CMake, autotools or
+  configure-time options cannot be built, because cforge never runs another
+  build system. When a library has sources but no `cforge.toml`, the error
+  prints the build table to paste.
 - **System libraries** (`--system`) are found through `pkg-config` files or in
   the usual library folders. If one is missing, cforge prints how to install it
   but never runs an installer.

@@ -4,9 +4,11 @@
 
 ### Faster builds
 - Deciding that nothing changed is about 3.5 times faster (400-file project: 130 ms to 37 ms). Each file's hash is kept with the size and modified time it was taken at and reused while those match (a file edited just after being hashed is always read again), a header shared by many files is hashed once, and the compiler is looked up once per run.
+- A speed guard test runs in CI on Linux, macOS and Windows (120 files: a build with nothing changed is 15-17 times cheaper than the first; C++ with heavy standard headers: 465 ms to 28 ms).
 - Steps now run as soon as what they need is built, instead of waiting for every compile to finish: a program links while other files still compile, and bigger sources start first.
 
 ### Fixes
+- A library with sources but no `cforge.toml` now gets an error that includes the `[dependencies.<name>.build]` table to paste, worked out from the library's folders.
 - Two installs or uninstalls into one prefix at the same time can no longer interleave; the second says so.
 - `uninstall` removes only the folders `install` created, never an empty folder that was already there; a reinstall keeps track of them.
 - Installing over a program that came from a different source now warns.
