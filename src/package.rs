@@ -1,0 +1,323 @@
+//! `cforge package`: one archive of what the project builds.
+use crate::engine::plan::Plan;
+use crate::flags::Profile;
+use crate::manifest::{Kind, Manifest};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// What a project ships: files on disk and where they go in the archive.
+pub struct Shipped {
+    pub name: String,
+    pub version: String,
+    /// (file on disk, path under `<name>-<version>/` with `/`, executable)
+    pub files: Vec<(PathBuf, String, bool)>,
+}
+
+fn first_existing(root: &Path, names: &[&str]) -> Option<(PathBuf, String)> {
+    names.iter().find_map(|n| {
+        let p = root.join(n);
+        let meta = std::fs::symlink_metadata(&p).ok()?;
+        meta.is_file().then(|| (p, (*n).to_string()))
+    })
+}
+
+/// Regular, non-hidden files under `dir`, as (disk path, `/` path relative to `dir`).
+fn headers(dir: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+        if name.starts_with('.') || meta.file_type().is_symlink() {
+            continue;
+        }
+        let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        if meta.is_dir() {
+            headers(&e.path(), &r, out);
+        } else if meta.is_file() {
+            out.push((e.path(), r));
+        }
+    }
+}
+
+/// The files a package or install carries. `plan` is the one that was built.
+pub fn shipped(root: &Path, m: &Manifest, mode: Profile, plan: &Plan) -> Result<Shipped, String> {
+    let _ = mode;
+    let mut files: Vec<(PathBuf, String, bool)> = Vec::new();
+    for t in plan.targets.iter().filter(|t| t.is_bin && !t.is_test) {
+        let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push((root.join(&t.output), format!("bin/{file}"), true));
+    }
+    if m.project.kind == Kind::Lib {
+        for t in plan.targets.iter().filter(|t| !t.is_bin && !t.is_test) {
+            let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            files.push((root.join(&t.output), format!("lib/{file}"), false));
+        }
+    }
+    if m.project.kind != Kind::Bin {
+        let mut found = Vec::new();
+        headers(&root.join(&m.paths.include), "", &mut found);
+        files.extend(found.into_iter().map(|(p, r)| (p, format!("include/{r}"), false)));
+    }
+    if files.is_empty() {
+        return Err("nothing to ship: no program, library or public header in this project".into());
+    }
+    for names in [&["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"][..], &["README.md", "README", "README.txt"]] {
+        if let Some((p, n)) = first_existing(root, names) {
+            files.push((p, n, false));
+        }
+    }
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    files.dedup_by(|a, b| a.1 == b.1);
+    Ok(Shipped { name: m.project.name.clone(), version: m.project.version.clone(), files })
+}
+
+/// `<name>-<version>-<os>-<arch>`, safe as a file name.
+pub fn archive_name(m: &Manifest) -> String {
+    let clean = |s: &str| -> String {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+') { c } else { '_' }).collect()
+    };
+    format!(
+        "{}-{}-{}-{}",
+        clean(&m.project.name),
+        clean(&m.project.version),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn tar_gz(s: &Shipped) -> Result<Vec<u8>, String> {
+    let top = format!("{}-{}", s.name, s.version);
+    let mut tar = tar::Builder::new(Vec::new());
+    for (disk, rel, exec) in &s.files {
+        let data = read(disk)?;
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(if *exec { 0o755 } else { 0o644 });
+        h.set_mtime(0);
+        h.set_uid(0);
+        h.set_gid(0);
+        h.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut h, format!("{top}/{rel}"), data.as_slice()).map_err(|e| e.to_string())?;
+    }
+    let raw = tar.into_inner().map_err(|e| e.to_string())?;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&raw).map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())
+}
+
+fn zip(s: &Shipped) -> Result<Vec<u8>, String> {
+    let top = format!("{}-{}", s.name, s.version);
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (disk, rel, exec) in &s.files {
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default())
+            .unix_permissions(if *exec { 0o755 } else { 0o644 });
+        z.start_file(format!("{top}/{rel}"), opts).map_err(|e| e.to_string())?;
+        z.write_all(&read(disk)?).map_err(|e| e.to_string())?;
+    }
+    Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// Writes the archive to `dest` (and `<dest>.sha256`), returning its SHA-256.
+/// Same inputs give the same bytes.
+pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, String> {
+    let bytes = if as_zip { zip(s)? } else { tar_gz(s)? };
+    let hash = crate::sha256::hex(&bytes);
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dest.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let put = |path: &Path, data: &[u8]| -> Result<(), String> {
+        let tmp = path.with_extension("tmp-cforge");
+        std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    put(dest, &bytes)?;
+    put(&dest.with_file_name(format!("{file}.sha256")), format!("{hash}  {file}\n").as_bytes())?;
+    Ok(hash)
+}
+
+/// `cforge package`: build (release unless `--profile` says otherwise) and archive.
+pub fn cmd() -> Result<(), String> {
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let m = crate::manifest::load(&root)?;
+    let f = crate::flags::get();
+    let mode = f.profile.unwrap_or(Profile::Release);
+    let opts = crate::engine::plan::Options { mode, standard: f.std.clone(), tests: false };
+    if f.dry_run {
+        let plan = crate::engine::plan::plan(&m, &root, &opts)?;
+        for (_, rel, _) in shipped(&root, &m, mode, &plan)?.files {
+            println!("+ {rel}");
+        }
+        return Ok(());
+    }
+    crate::toolchain::ensure_compiler_selected();
+    let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
+    let s = shipped(&root, &m, mode, &plan)?;
+    let as_zip = crate::platform::os() == crate::platform::Os::Windows;
+    let name = format!("{}.{}", archive_name(&m), if as_zip { "zip" } else { "tar.gz" });
+    let dest = root.join(&m.paths.build).join("package").join(name);
+    let hash = write_archive(&s, &dest, as_zip)?;
+    crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::plan::Target;
+    use crate::manifest::Lang;
+
+    fn project(label: &str, kind: Kind) -> (PathBuf, Manifest, Plan) {
+        let root = std::env::temp_dir().join(format!("cforge_package_{label}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |p: &str, c: &str| {
+            let f = root.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, c).unwrap();
+        };
+        w("build/release/demo", "exe");
+        w("build/release/libdemo.a", "ar");
+        w("build/release/tests/t", "test");
+        w("include/demo/d.h", "h");
+        w("include/.hidden.h", "x");
+        w("LICENSE", "mit");
+        w("README.md", "read");
+        let m = Manifest::new("demo", Lang::C, kind, None);
+        let t = |n: &str, o: &str, bin: bool, test: bool| Target {
+            name: n.into(),
+            output: PathBuf::from(o),
+            is_test: test,
+            is_bin: bin,
+        };
+        let targets = match kind {
+            Kind::Bin => {
+                vec![t("demo", "build/release/demo", true, false), t("t", "build/release/tests/t", true, true)]
+            }
+            Kind::Lib => vec![t("demo", "build/release/libdemo.a", false, false)],
+            Kind::HeaderOnly => vec![],
+        };
+        (root, m, Plan { steps: vec![], targets })
+    }
+
+    fn rels(s: &Shipped) -> Vec<&str> {
+        s.files.iter().map(|f| f.1.as_str()).collect()
+    }
+
+    #[test]
+    fn shipped_lists_programs_library_headers_license_and_readme() {
+        let (root, m, plan) = project("lib", Kind::Lib);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert_eq!(rels(&s), ["LICENSE", "README.md", "include/demo/d.h", "lib/libdemo.a"]);
+        let (root, m, plan) = project("bin", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert_eq!(
+            rels(&s),
+            ["LICENSE", "README.md", "bin/demo"]
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert!(s.files.iter().any(|f| f.1 == "bin/demo" && f.2), "programs are executable");
+    }
+
+    #[test]
+    fn shipped_excludes_tests_dotfiles_and_symlinks() {
+        let (root, m, plan) = project("excl", Kind::Lib);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/passwd", root.join("include/link.h")).unwrap();
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert!(
+            !rels(&s).iter().any(|r| r.contains("hidden") || r.contains("link") || r.contains("tests")),
+            "{:?}",
+            rels(&s)
+        );
+        let (root, m, plan) = project("excl2", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert!(!rels(&s).iter().any(|r| r.contains("tests/") || r.ends_with("/t")), "{:?}", rels(&s));
+    }
+
+    #[test]
+    fn nothing_to_ship_is_an_error() {
+        let (root, m, plan) = project("none", Kind::HeaderOnly);
+        std::fs::remove_dir_all(root.join("include")).unwrap();
+        let e = shipped(&root, &m, Profile::Release, &plan).map(|_| ()).unwrap_err();
+        assert!(e.contains("nothing to ship"), "{e}");
+    }
+
+    #[test]
+    fn the_archive_is_byte_identical_for_the_same_inputs() {
+        let (root, m, plan) = project("same", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        let (a, b) = (root.join("out/a.tar.gz"), root.join("out/b.tar.gz"));
+        let ha = write_archive(&s, &a, false).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        for (p, _, _) in &s.files {
+            std::fs::write(p, std::fs::read(p).unwrap()).unwrap(); // new mtimes, same bytes
+        }
+        let hb = write_archive(&s, &b, false).unwrap();
+        assert_eq!(ha, hb);
+        assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+    }
+
+    #[test]
+    fn tar_entries_are_sorted_with_zero_mtime_and_normal_modes() {
+        let (root, m, plan) = project("tar", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        let dest = root.join("out/p.tar.gz");
+        write_archive(&s, &dest, false).unwrap();
+        let gz = flate2::read::GzDecoder::new(std::fs::File::open(&dest).unwrap());
+        let mut names = Vec::new();
+        for e in tar::Archive::new(gz).entries().unwrap() {
+            let e = e.unwrap();
+            let h = e.header();
+            assert_eq!(h.mtime().unwrap(), 0);
+            assert_eq!(h.uid().unwrap(), 0);
+            let path = e.path().unwrap().to_string_lossy().into_owned();
+            let mode = h.mode().unwrap();
+            assert_eq!(mode, if path.ends_with("/bin/demo") { 0o755 } else { 0o644 }, "{path}");
+            names.push(path);
+        }
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        assert!(names.iter().all(|n| n.starts_with("demo-0.1.0/")), "{names:?}");
+    }
+
+    #[test]
+    fn zip_is_used_for_windows_and_has_forward_slashes() {
+        let (root, m, plan) = project("zip", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        let dest = root.join("out/p.zip");
+        write_archive(&s, &dest, true).unwrap();
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
+        assert!(names.contains(&"demo-0.1.0/bin/demo".to_string()), "{names:?}");
+        assert!(names.iter().all(|n| !n.contains('\\')), "{names:?}");
+    }
+
+    #[test]
+    fn sha256_file_matches_the_archive() {
+        let (root, m, plan) = project("sha", Kind::Bin);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        let dest = root.join("out/p.tar.gz");
+        let hash = write_archive(&s, &dest, false).unwrap();
+        assert_eq!(hash, crate::sha256::hex(&std::fs::read(&dest).unwrap()));
+        let sum = std::fs::read_to_string(root.join("out/p.tar.gz.sha256")).unwrap();
+        assert_eq!(sum, format!("{hash}  p.tar.gz\n"));
+    }
+
+    #[test]
+    fn archive_name_has_name_version_os_arch() {
+        let mut m = Manifest::new("demo", Lang::C, Kind::Bin, None);
+        m.project.version = "1.2.3/../x".into();
+        let n = archive_name(&m);
+        assert!(n.starts_with("demo-1.2.3_.._x-") && n.ends_with(std::env::consts::ARCH) && !n.contains('/'), "{n}");
+    }
+}

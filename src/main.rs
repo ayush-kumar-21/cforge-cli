@@ -9,6 +9,7 @@ mod flags;
 mod lockfile;
 mod manifest;
 mod migrate;
+mod package;
 mod platform;
 mod project;
 mod selfmgmt;
@@ -44,6 +45,9 @@ pub fn usage() -> ! {
     row("sync", "", "Fetch and build every library so later builds need no network");
     row("update", "[name]", "Fetch libraries again and relock them");
     row("tree", "", "Show the project and its libraries");
+    println!();
+    println!("PACKAGING");
+    row("package", "", "Archive the built programs, library and headers (release by default)");
     println!();
     println!("LANGUAGE STANDARD");
     row("std", "<value>", "Set the project's standard, e.g. c++20 or c17");
@@ -204,6 +208,12 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("sync", _) => Some("Usage: cforge sync [--release]\n\nFetches and builds every library (tests' included) for the mode."),
         ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
         ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
+        ("package", _) => Some(
+            "Usage: cforge package [--profile <name>]\n\n\
+             Builds (release unless told otherwise) and writes build/package/<name>-<version>-<os>-<arch>.tar.gz\n\
+             (.zip on Windows) and a .sha256 file: programs in bin/, the library in lib/, public headers in\n\
+             include/, plus LICENSE and README. The same inputs give the same bytes.",
+        ),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) | ("format", _) => Some("Usage: cforge fmt [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests)."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: src, include, tests)."),
@@ -402,7 +412,12 @@ fn main() {
         }
         "test" => build::test_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
-        "install" | "package" | "bindings" => {
+        "package" => {
+            if let Err(e) = package::cmd() {
+                die(&e);
+            }
+        }
+        "install" | "bindings" => {
             unavailable(cmd, "not available yet in this version (it is coming back without CMake)")
         }
         "list" | "search" | "deps" => unavailable(

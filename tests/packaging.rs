@@ -1,0 +1,106 @@
+//! Package, install and doctor through the compiled `cforge` binary.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn scratch_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cforge_packaging_{label}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cforge"))
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("CFORGE_CACHE", cwd.join("cache"))
+        .env("CFORGE_ALLOW_LOOPBACK_HTTP", "1")
+        .output()
+        .expect("failed to launch")
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn ok(out: &Output, what: &str) -> String {
+    assert!(out.status.success(), "{what} failed:\nstdout:\n{}\nstderr:\n{}", text(&out.stdout), text(&out.stderr));
+    text(&out.stdout)
+}
+
+fn new_project(label: &str, lang: &str, template: Option<&str>) -> (PathBuf, PathBuf) {
+    let base = scratch_dir(label);
+    let mut args = vec!["new", "app", "--lang", lang];
+    if let Some(t) = template {
+        args.extend(["--template", t]);
+    }
+    ok(&run(&base, &args), "new");
+    (base.clone(), base.join("app"))
+}
+
+fn extract(archive: &Path) -> Vec<String> {
+    let gz = flate2::read::GzDecoder::new(std::fs::File::open(archive).unwrap());
+    tar::Archive::new(gz)
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn package_file(dir: &Path) -> PathBuf {
+    std::fs::read_dir(dir.join("build/package"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with(".tar.gz") || p.to_string_lossy().ends_with(".zip"))
+        .expect("a package file")
+}
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn package_contains_the_program_and_twice_is_identical() {
+    let (_, app) = new_project("pkgbin", "c", Some("console-app"));
+    ok(&run(&app, &["package"]), "package");
+    let file = package_file(&app);
+    if file.to_string_lossy().ends_with(".tar.gz") {
+        let names = extract(&file);
+        assert!(names.iter().any(|n| n.ends_with("/bin/app")), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("/tests/") || n.ends_with(".o")), "{names:?}");
+    }
+    let first = std::fs::read(&file).unwrap();
+    ok(&run(&app, &["package"]), "package again");
+    assert_eq!(first, std::fs::read(&file).unwrap(), "same inputs, same bytes");
+    assert!(app
+        .join("build/package")
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .any(|e| e.path().to_string_lossy().ends_with(".sha256")));
+}
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn package_of_a_library_ships_headers_and_archive() {
+    let (_, app) = new_project("pkglib", "c", Some("library"));
+    ok(&run(&app, &["package"]), "package");
+    let file = package_file(&app);
+    if file.to_string_lossy().ends_with(".tar.gz") {
+        let names = extract(&file);
+        assert!(names.iter().any(|n| n.ends_with("/lib/libapp.a")), "{names:?}");
+        assert!(names.iter().any(|n| n.contains("/include/") && n.ends_with(".h")), "{names:?}");
+    }
+}
+
+#[test]
+fn package_of_a_project_with_nothing_to_ship_fails_plainly() {
+    let base = scratch_dir("nothing");
+    ok(&run(&base, &["init", "--lang", "c"]), "init");
+    let toml =
+        std::fs::read_to_string(base.join("cforge.toml")).unwrap().replace("kind = \"bin\"", "kind = \"header-only\"");
+    std::fs::write(base.join("cforge.toml"), toml).unwrap();
+    let _ = std::fs::remove_dir_all(base.join("include"));
+    let out = run(&base, &["package"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("nothing to ship"), "{}", text(&out.stderr));
+}
