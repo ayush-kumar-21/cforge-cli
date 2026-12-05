@@ -73,6 +73,11 @@ pub fn checks(root: &Path, cache: &Cache, prefix: &Path, env: &Env) -> Vec<Findi
             format!("{} is not writable; set CFORGE_CACHE to a folder you own", cache.root.display()),
         ));
     }
+    if root.join("cforge.toml").exists() {
+        if let Err(e) = manifest::load(root) {
+            out.push(finding(Level::Problem, "cforge.toml", e));
+        }
+    }
     if let Ok(m) = manifest::load(root) {
         let deps: Vec<_> =
             m.dependencies().unwrap_or_default().into_iter().chain(m.dev_dependencies().unwrap_or_default()).collect();
@@ -111,6 +116,11 @@ pub fn checks(root: &Path, cache: &Cache, prefix: &Path, env: &Env) -> Vec<Findi
     out
 }
 
+/// A missing compiler stops this project's build only for its own language.
+fn needs_compiler(project: Option<Lang>, lang: Lang) -> bool {
+    project.is_none_or(|l| l == lang)
+}
+
 /// Prints the verdict; `true` when it is a problem.
 fn check(name: &str, compiler: &str, pinned: Option<(&str, &str)>) -> bool {
     if !has_compiler(compiler) {
@@ -140,8 +150,15 @@ pub fn run() {
     };
     let c_pin = pin(Lang::C, "c");
     let cxx_pin = pin(Lang::Cpp, "c++");
-    let mut problems = usize::from(check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))));
-    problems += usize::from(check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l))));
+    let lang = project.as_ref().map(|(l, _)| *l);
+    let mut problems = 0;
+    if check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::C) {
+        problems += 1;
+    }
+    if check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::Cpp)
+    {
+        problems += 1;
+    }
     if os() == Os::Macos {
         if let Some(v) = run_capture("xcrun", &["--sdk", "macosx", "--show-sdk-version"]) {
             println!("sdk: MacOSX{v}.sdk");
@@ -199,6 +216,22 @@ mod tests {
         let (root, cache, prefix) = project("clean");
         let f = checks(&root, &cache, &prefix, &env());
         assert!(f.iter().all(|f| f.level == Level::Ok), "{f:?}");
+    }
+
+    #[test]
+    fn a_broken_manifest_is_a_problem_not_a_missing_one() {
+        let (root, cache, prefix) = project("broken");
+        std::fs::write(root.join("cforge.toml"), "[project]\nname = \"a/b\"\nlanguage = \"c\"\nkind = \"bin\"\n")
+            .unwrap();
+        let f = checks(&root, &cache, &prefix, &env());
+        let p = worst(&f).unwrap();
+        assert!(p.name == "cforge.toml" && p.detail.contains("name"), "{p:?}");
+    }
+
+    #[test]
+    fn only_the_projects_own_language_needs_its_compiler() {
+        assert!(needs_compiler(Some(Lang::C), Lang::C) && !needs_compiler(Some(Lang::C), Lang::Cpp));
+        assert!(needs_compiler(None, Lang::C) && needs_compiler(None, Lang::Cpp));
     }
 
     #[test]

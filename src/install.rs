@@ -50,6 +50,9 @@ fn receipt_path(prefix: &Path, name: &str) -> Result<PathBuf, String> {
 
 pub fn load_receipt(prefix: &Path, name: &str) -> Result<Option<Receipt>, String> {
     let path = receipt_path(prefix, name)?;
+    if let Some(link) = linked_component(prefix, &path) {
+        return Err(format!("{} is a link; refusing to read the receipt through it", link.display()));
+    }
     match std::fs::read_to_string(&path) {
         Ok(t) => toml::from_str(&t).map(Some).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -64,7 +67,14 @@ fn write_atomic(path: &Path, data: &[u8], exec: bool) -> Result<(), String> {
         std::process::id()
     ));
     let result = (|| {
-        std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        // create_new: a link already sitting at the temporary name is an error, not followed
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::io::Write::write_all(&mut f, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        drop(f);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -171,11 +181,27 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
             }
         }
     }
+    // Files an earlier install put there that this one no longer ships: remove
+    // them if they are still as installed, so uninstall stays exact.
+    if let Ok(Some(old)) = load_receipt(&prefix, &s.name) {
+        for f in old.files.iter().filter(|f| !done.iter().any(|d| d.path == f.path)) {
+            let path = prefix.join(&f.path);
+            if safe_receipt_path(&f.path)
+                && linked_component(&prefix, &path).is_none()
+                && std::fs::read(&path).is_ok_and(|b| crate::sha256::hex(&b) == f.sha256)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
     Ok(done)
 }
 
 pub fn write_receipt(prefix: &Path, r: &Receipt) -> Result<(), String> {
     let path = receipt_path(prefix, &r.name)?;
+    if let Some(link) = linked_component(prefix, &path) {
+        return Err(format!("{} is a link; refusing to write the receipt through it", link.display()));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -556,6 +582,56 @@ mod tests {
         let w = uninstall(&prefix, "demo").unwrap();
         assert!(w.iter().any(|m| m.contains("unsafe")), "{w:?}");
         assert!(victim.exists());
+    }
+
+    #[test]
+    fn reinstalling_removes_files_the_new_build_no_longer_ships() {
+        let d = temp("orphans");
+        let prefix = d.join("prefix");
+        let both = shipped(&d, &[("bin/demo", "a", true), ("bin/tool", "b", true)]);
+        let files = install_files(&prefix, &both, false).unwrap();
+        write_receipt(&prefix, &receipt(&both, files)).unwrap();
+        let one = shipped(&d, &[("bin/demo", "a", true)]);
+        let files = install_files(&prefix, &one, false).unwrap();
+        write_receipt(&prefix, &receipt(&one, files)).unwrap();
+        assert!(!prefix.join("bin/tool").exists(), "no longer shipped, so removed");
+        // a file the user changed in the meantime is kept
+        let files = install_files(&prefix, &both, false).unwrap();
+        write_receipt(&prefix, &receipt(&both, files)).unwrap();
+        std::fs::write(prefix.join("bin/tool"), "mine now").unwrap();
+        let files = install_files(&prefix, &one, false).unwrap();
+        write_receipt(&prefix, &receipt(&one, files)).unwrap();
+        assert_eq!(std::fs::read_to_string(prefix.join("bin/tool")).unwrap(), "mine now");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_receipt_is_never_written_or_removed_through_a_link() {
+        let d = temp("receiptlink");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let prefix = d.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::os::unix::fs::symlink(&outside, prefix.join("share")).unwrap();
+        let s = shipped(&d, &[("bin/demo", "a", true)]);
+        let r = receipt(&s, vec![]);
+        assert!(write_receipt(&prefix, &r).unwrap_err().contains("link"));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(load_receipt(&prefix, "demo").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_temp_file_link_is_not_followed() {
+        let d = temp("tmplink");
+        let victim = d.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let target = d.join("out/file");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let tmp = target.with_file_name(format!("file.cforge-tmp-{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        assert!(write_atomic(&target, b"new", false).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
     }
 
     #[test]

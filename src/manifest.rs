@@ -185,6 +185,13 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
             return Err(format!("paths.{key} = {value:?} must be a folder inside the project"));
         }
     }
+    let v = &m.project.version;
+    if v.is_empty()
+        || v.contains("..")
+        || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '_' | '-'))
+    {
+        return Err(format!("project version {v:?} may only contain letters, digits, '.', '+', '_' and '-'"));
+    }
     for lib in m.link.libs.iter().chain(&m.link.windows) {
         let ok = !lib.is_empty()
             && !lib.starts_with('-')
@@ -696,6 +703,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_version_that_could_climb_out_of_an_archive_or_print_escapes_is_refused() {
+        for bad in ["1/../../x", "1\\2", "1\u{1b}[31m", "", "..", "1 2", "a\nb"] {
+            let d = temp("version");
+            let body = format!("[project]\nname = \"hi\"\nversion = {bad:?}\nlanguage = \"c\"\nkind = \"bin\"\n");
+            std::fs::write(d.join("cforge.toml"), body).unwrap();
+            let e = load(&d).unwrap_err();
+            assert!(e.contains("version"), "{bad:?}: {e}");
+        }
+        let d = temp("version_ok");
+        std::fs::write(
+            d.join("cforge.toml"),
+            "[project]\nname = \"hi\"\nversion = \"1.2.3-rc.1+build_5\"\nlanguage = \"c\"\nkind = \"bin\"\n",
+        )
+        .unwrap();
+        assert!(load(&d).is_ok());
     }
 
     #[test]

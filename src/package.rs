@@ -73,9 +73,6 @@ pub fn shipped(root: &Path, m: &Manifest, mode: Profile, plan: &Plan) -> Result<
 
 /// `<name>-<version>-<os>-<arch>`, safe as a file name.
 pub fn archive_name(m: &Manifest) -> String {
-    let clean = |s: &str| -> String {
-        s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+') { c } else { '_' }).collect()
-    };
     format!(
         "{}-{}-{}-{}",
         clean(&m.project.name),
@@ -89,8 +86,16 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+') { c } else { '_' }).collect()
+}
+
+fn top_folder(s: &Shipped) -> String {
+    format!("{}-{}", clean(&s.name), clean(&s.version))
+}
+
 fn tar_gz(s: &Shipped) -> Result<Vec<u8>, String> {
-    let top = format!("{}-{}", s.name, s.version);
+    let top = top_folder(s);
     let mut tar = tar::Builder::new(Vec::new());
     for (disk, rel, exec) in &s.files {
         let data = read(disk)?;
@@ -110,7 +115,7 @@ fn tar_gz(s: &Shipped) -> Result<Vec<u8>, String> {
 }
 
 fn zip(s: &Shipped) -> Result<Vec<u8>, String> {
-    let top = format!("{}-{}", s.name, s.version);
+    let top = top_folder(s);
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (disk, rel, exec) in &s.files {
         let opts = zip::write::SimpleFileOptions::default()
@@ -311,6 +316,13 @@ mod tests {
         assert_eq!(hash, crate::sha256::hex(&std::fs::read(&dest).unwrap()));
         let sum = std::fs::read_to_string(root.join("out/p.tar.gz.sha256")).unwrap();
         assert_eq!(sum, format!("{hash}  p.tar.gz\n"));
+    }
+
+    #[test]
+    fn the_top_folder_cannot_climb_even_with_a_hostile_version() {
+        let s = Shipped { name: "demo".into(), version: "1/../../../evil".into(), files: vec![] };
+        let top = top_folder(&s);
+        assert!(!top.contains('/') && !top.contains('\\'), "{top}");
     }
 
     #[test]
