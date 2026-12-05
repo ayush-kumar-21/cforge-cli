@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Removed
+- The old command names `new-c-app`, `new-cpp-app` and `format`, and the old template names `cli`, `lib`, `header-lib`, `test` and `server`. Use `new --lang`, `fmt`, and `console-app`, `library`, `header-only-library`, `tested-app`, `network-service`.
+
 ### cforge is now one self-contained program (breaking)
 cforge builds C and C++ projects by itself. CMake, Make, Ninja, CTest, CPack and
 the OS package managers are no longer used for building.

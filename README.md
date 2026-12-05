@@ -185,8 +185,7 @@ C or C++. All of them build without warnings and need no libraries.
 | `network-service` | A minimal TCP echo server |
 
 Run `cforge new <name>` in a terminal without `--lang` or `--template` and cforge
-shows a menu. In a script it uses C++ and no template. The older template names
-(`cli`, `lib`, `header-lib`, `test`, `server`) still work.
+shows a menu. In a script it uses C++ and no template.
 
 ---
 

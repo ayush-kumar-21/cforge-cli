@@ -235,8 +235,7 @@ Creates `<name>/` with `cforge.toml`, `cforge.lock`, `src/` and `include/`. In a
 terminal, a missing `--lang` or `--template` shows a menu; in a script the
 defaults are `cpp` and no template. `--git` also runs `git init` and writes a
 `.gitignore` for the build folder; without it, no repository is created. Inside
-an existing repository `--git` does nothing. The shortcuts `new-c-app` and
-`new-cpp-app` still work.
+an existing repository `--git` does nothing.
 
 **`cforge init [--lang c|cpp] [--std <v>] [--git]`**
 Starts a project in the current folder. The language comes from the sources in
@@ -375,8 +374,7 @@ in `cforge.toml`.
 | `tested-app` | bin | An app and a test program in `tests/<name>_test/` |
 | `network-service` | bin | A minimal TCP echo server (`run <name> -- 8080`) |
 
-All build without warnings and need no libraries. Older names `cli`, `lib`,
-`header-lib`, `test`, `server` still work. `--lib-type static` is accepted;
+All build without warnings and need no libraries.  `--lib-type static` is accepted;
 `shared` is not supported yet.
 
 ---
