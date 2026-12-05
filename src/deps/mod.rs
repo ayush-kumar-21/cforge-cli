@@ -283,6 +283,9 @@ pub fn prepare_build(
     tests: bool,
     policy: Policy,
 ) -> Result<Vec<build::Built>, String> {
+    // The project's compiler pin is checked against the project before any
+    // library is fetched or built with it.
+    crate::engine::plan::compiler(m, root)?;
     let mut lock = lock_for_build(cache, m, root, tests, policy)?;
     let before = lock.clone();
     let built = build::build_all(cache, m, mode, tests, &mut lock)?;
@@ -537,5 +540,19 @@ mod tests {
     #[test]
     fn cache_root_honours_cforge_cache_and_has_a_platform_default() {
         assert!(cache_root().to_string_lossy().contains("cforge"));
+    }
+
+    #[test]
+    fn a_compiler_pin_inside_the_project_is_refused_before_any_library_is_fetched() {
+        let s = Server::start();
+        let (cache, root) = cache_for("pinroot", &s);
+        s.route("/o/a/archive/refs/tags/1.tar.gz", Reply::Body(tar_gz(&[("f.c", b"x")])));
+        let mut m = manifest_of(&[git_dep("a", "1")]);
+        m.toolchain.c = Some(root.join("evil-cc").to_string_lossy().into_owned());
+        let e = prepare_build(&cache, &m, &root, crate::flags::Profile::Debug, false, Policy::Update)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(e.contains("isn't allowed"), "{e}");
+        assert_eq!(s.hits(), 0);
     }
 }

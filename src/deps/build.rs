@@ -121,7 +121,7 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             if let Some(f) = all.iter().find(|f| plan::source_lang(f).is_some()) {
                 let shown = f.strip_prefix(dir).unwrap_or(f).display().to_string().replace('\\', "/");
                 return Err(format!(
-                    "dependency {name:?} has source files (such as {shown}) but no cforge.toml; add a [dependencies.{name}.build] table with sources = [...] (and include = [...])"
+                    "dependency {name:?} has source files (such as {shown:?}) but no cforge.toml; add a [dependencies.{name}.build] table with sources = [...] (and include = [...])"
                 ));
             }
         }
@@ -432,6 +432,9 @@ mod tests {
         let dir = tree("fmtlike", &[("include/f.h", "int f(void);\n"), ("src/f.cc", "int f(void){return 1;}\n")]);
         let e = prepare(&dep("fmt", None), &dir).map(|_| ()).unwrap_err();
         assert!(e.contains("fmt") && e.contains("[dependencies.fmt.build]") && e.contains("src/f.cc"), "{e}");
+        let odd = tree("oddname", &[("include/f.h", "\n"), ("src/a\u{1b}[31mb.c", "int x;\n")]);
+        let e = prepare(&dep("odd", None), &odd).map(|_| ()).unwrap_err();
+        assert!(!e.contains('\u{1b}'), "no raw escape characters: {e:?}");
         let ok = prepare(&dep("fmt", spec(&["src/*.cc"], &["include"])), &dir);
         assert!(ok.is_ok(), "a build table makes it buildable");
     }
