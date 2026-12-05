@@ -92,7 +92,7 @@ windows = ["ws2_32"]    # Windows only
 
 [dependencies]          # libraries; see 'Libraries'
 zed = { url = "https://example.org/zed-1.0.tar.gz", sha256 = "..." }
-fmt = { git = "https://github.com/fmtlib/fmt", tag = "11.0.2" }
+json = { git = "https://github.com/nlohmann/json", tag = "v3.11.3" }
 m = { system = true }
 
 [dev-dependencies]      # linked only for tests
@@ -172,7 +172,7 @@ include = ["include"]   # default: its include/ folder, if any
 std = "c11"             # default: the project's default for its language
 ```
 
-With no sources and a headers folder it is header-only. One language per
+With no sources and a headers folder it is header-only; sources in the top folder, `src/`, `source/` or `lib/` without a build table are an error. One language per
 library. Headers are added with `-isystem`, so a library's own warnings do not
 reach you.
 
@@ -193,6 +193,9 @@ update; a tag that now serves different bytes is reported with both hashes by
 - An internal address (loopback, private, link-local, ...) is allowed only when
   your own `cforge.toml` writes it out as an IP or `localhost`. A library's
   dependencies and host names that resolve to one are refused.
+- A proxy named by `HTTPS_PROXY`/`ALL_PROXY` is used and may be on a private
+  address. Through a proxy the proxy resolves library hosts, so cforge's own
+  check of resolved addresses cannot apply to them.
 - Archives are checked before anything is written: no `..`, absolute or drive
   paths, no reserved Windows names, no symlinks, hard links or special files, no
   case collisions, limits on size and entry count. Permission bits are reset.

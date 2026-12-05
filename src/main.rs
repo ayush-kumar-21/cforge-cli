@@ -272,7 +272,13 @@ fn dependency_command(cmd: &str, args: &[String]) {
     use deps::Cache;
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let f = flags::get();
-    let cache = Cache::standard();
+    let policy = deps::Policy::from_flags();
+    let mut cache = Cache::standard();
+    cache.offline = policy == deps::Policy::Frozen;
+    if policy != deps::Policy::Update && matches!(cmd, "add" | "remove" | "lock" | "update") {
+        let flag = if f.frozen { "--frozen" } else { "--locked" };
+        die(&format!("'{cmd}' changes cforge.toml or cforge.lock, which {flag} forbids"));
+    }
     if f.dry_run && cmd != "tree" {
         platform::status(&format!("+ cforge {cmd} (dry run: nothing is fetched or written)"));
         return;
@@ -288,7 +294,7 @@ fn dependency_command(cmd: &str, args: &[String]) {
         },
         "lock" => depcmd::lock(&root, &cache),
         "update" => depcmd::update(&root, &cache, args),
-        "sync" => depcmd::sync(&root, &cache, f.mode()),
+        "sync" => depcmd::sync(&root, &cache, f.mode(), policy),
         _ => depcmd::tree(&root, &cache).map(|t| println!("{t}")),
     };
     if let Err(e) = result {

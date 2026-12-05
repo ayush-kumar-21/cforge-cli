@@ -95,6 +95,11 @@ fn names_internal_address(url: &str) -> bool {
     })
 }
 
+/// The host being resolved is the configured proxy itself.
+fn is_the_proxy(host: Option<&str>, proxy: Option<&str>) -> bool {
+    matches!((host, proxy), (Some(h), Some(p)) if h.eq_ignore_ascii_case(p))
+}
+
 /// Refuses an answer that contains any internal address, unless the person
 /// asked for an internal host themselves.
 fn vet_addrs(addrs: &[std::net::SocketAddr], allow_internal: bool) -> Result<(), String> {
@@ -119,7 +124,10 @@ impl ureq::unversioned::resolver::Resolver for GuardedResolver {
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let addrs = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
-        vet_addrs(&addrs, self.allow_internal).map_err(|e| ureq::Error::Io(std::io::Error::other(e)))?;
+        // The proxy the person configured (HTTPS_PROXY) may well be on a private address.
+        let proxy = config.proxy().map(|p| p.host());
+        vet_addrs(&addrs, self.allow_internal || is_the_proxy(uri.host(), proxy))
+            .map_err(|e| ureq::Error::Io(std::io::Error::other(e)))?;
         Ok(addrs)
     }
 }
@@ -370,5 +378,13 @@ mod tests {
         let e = download(&url, false).unwrap_err();
         assert!(e.contains("internal address"), "{e}");
         assert_eq!(s.hits(), 1, "a dependency of a dependency never reaches the server");
+    }
+
+    #[test]
+    fn only_the_configured_proxy_host_skips_the_internal_address_check() {
+        assert!(is_the_proxy(Some("proxy.corp"), Some("PROXY.corp")));
+        assert!(!is_the_proxy(Some("evil.example"), Some("proxy.corp")));
+        assert!(!is_the_proxy(Some("127.0.0.1"), None));
+        assert!(!is_the_proxy(None, Some("proxy.corp")));
     }
 }

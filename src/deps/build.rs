@@ -17,6 +17,8 @@ pub struct Built {
     /// `-L` folders for `libs` that are not in the compiler's default search path.
     pub lib_dirs: Vec<PathBuf>,
     pub system_flags: Vec<String>,
+    /// Only dev-dependencies need it: just test programs get it.
+    pub dev: bool,
 }
 
 const MAX_DEPTH: usize = 16;
@@ -107,6 +109,22 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     };
     if files.is_empty() {
         // No sources to compile: a header-only library, if it has headers to offer.
+        if d.build.is_none() {
+            // Where a library keeps what it compiles; tests, examples and docs do not count.
+            let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
+                .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
+                .unwrap_or_default();
+            for sub in ["src", "source", "lib"] {
+                crate::build::walk_files(&dir.join(sub), &|_| true, &mut Default::default(), &mut all);
+            }
+            all.sort();
+            if let Some(f) = all.iter().find(|f| plan::source_lang(f).is_some()) {
+                let shown = f.strip_prefix(dir).unwrap_or(f).display().to_string().replace('\\', "/");
+                return Err(format!(
+                    "dependency {name:?} has source files (such as {shown}) but no cforge.toml; add a [dependencies.{name}.build] table with sources = [...] (and include = [...])"
+                ));
+            }
+        }
         if d.build.is_none() && include_dirs.is_empty() {
             return Err(format!(
                 "dependency {name:?} has no cforge.toml and no headers folder; add a [dependencies.{name}.build] table with sources = [\"*.c\"] (and include = [...])"
@@ -135,47 +153,28 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
 }
 
 /// A short name for one build of one dependency: same source, compiler, mode,
-/// standard and flags give the same folder, so projects share the result.
-pub fn build_key(hash: &str, compiler_id: &str, mode: Profile, std: &str, cflags: &str) -> String {
-    crate::sha256::hex(format!("{hash}\0{compiler_id}\0{}\0{std}\0{cflags}", mode.dir_name()).as_bytes())[..16]
+/// standard, flags and build inputs (which files, which headers) give the same folder, so projects share the result.
+pub fn build_key(hash: &str, compiler_id: &str, mode: Profile, std: &str, cflags: &str, inputs: &str) -> String {
+    crate::sha256::hex(format!("{hash}\0{compiler_id}\0{}\0{std}\0{cflags}\0{inputs}", mode.dir_name()).as_bytes())
+        [..16]
         .to_string()
 }
 
 /// One builder at a time per folder: two cforge processes sharing a cache must
-/// not write the same objects. A lock file older than ten minutes is stale.
-struct BuildLock(PathBuf);
+/// not write the same objects. The operating system's file lock is held while
+/// building and released when the process ends, however it ends.
+struct BuildLock(#[allow(dead_code)] std::fs::File); // held for its lock; released on drop
 
 impl BuildLock {
     fn acquire(path: PathBuf) -> Result<BuildLock, String> {
-        for _ in 0..1200 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    use std::io::Write;
-                    let _ = write!(f, "{}", std::process::id());
-                    return Ok(BuildLock(path));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let old = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > std::time::Duration::from_secs(600));
-                    if old {
-                        let _ = std::fs::remove_file(&path);
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                }
-                Err(e) => return Err(format!("{}: {e}", path.display())),
-            }
-        }
-        Err(format!("timed out waiting for another cforge to finish building ({})", path.display()))
-    }
-}
-
-impl Drop for BuildLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        f.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(BuildLock(f))
     }
 }
 
@@ -188,6 +187,10 @@ struct Walk<'a> {
     built: HashMap<String, Built>,
     stack: Vec<String>,
     post: Vec<String>,
+    /// The project's `[toolchain]`, used for every library.
+    toolchain: manifest::Toolchain,
+    /// Each library's own dependencies, by name.
+    needs: HashMap<String, Vec<String>>,
 }
 
 fn describe(s: &Source) -> String {
@@ -231,6 +234,19 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// `roots` and everything they need, each once.
+    fn closure(&self, roots: &[String]) -> Vec<Built> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut todo: Vec<String> = roots.to_vec();
+        while let Some(n) = todo.pop() {
+            if !seen.contains(&n) {
+                todo.extend(self.needs.get(&n).cloned().unwrap_or_default());
+                seen.push(n);
+            }
+        }
+        seen.iter().filter_map(|n| self.built.get(n).cloned()).collect()
+    }
+
     fn build_one(&mut self, d: &Dependency) -> Result<Built, String> {
         if d.source == Source::System {
             resolve_one(self.cache, d, self.lock, false, self.stack.len() == 1 || self.cache.trust_all_hosts)?; // records it in the lock
@@ -242,14 +258,24 @@ impl Walk<'_> {
         for t in &p.own_deps {
             self.visit(t)?;
         }
-        p.extras.deps = p.own_deps.iter().filter_map(|t| self.built.get(&t.name).cloned()).collect();
+        let own: Vec<String> = p.own_deps.iter().map(|t| t.name.clone()).collect();
+        p.extras.deps = self.closure(&own);
+        self.needs.insert(d.name.clone(), own);
         let m = &mut p.manifest;
-        let compiler =
-            if m.project.language == Lang::C { crate::platform::c_compiler() } else { crate::platform::cxx_compiler() };
+        // The project's own compiler pin applies to its libraries too.
+        m.toolchain = self.toolchain.clone();
+        let compiler = crate::engine::plan::compiler(m, &fetched.dir)
+            .map_err(|e| format!("building dependency {:?}: {e}", d.name))?;
         let cflags =
             std::env::var(if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" }).unwrap_or_default();
         let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
-        let key = build_key(&fetched.locked.hash, &ident, self.mode, &m.project.standard, &cflags);
+        let inputs = format!(
+            "{:?}|{:?}|{:?}",
+            p.extras.sources,
+            p.extras.own_includes,
+            p.extras.deps.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
+        );
+        let key = build_key(&fetched.locked.hash, &ident, self.mode, &m.project.standard, &cflags, &inputs);
         m.paths.build = format!("build-{key}");
         if m.project.kind == Kind::Bin {
             return Err(format!("dependency {:?} is a program (kind = \"bin\"), not a library", d.name));
@@ -276,6 +302,7 @@ impl Walk<'_> {
             libs,
             lib_dirs: Vec::new(),
             system_flags: Vec::new(),
+            dev: false,
         })
     }
 }
@@ -304,12 +331,25 @@ pub fn build_all(
         built: HashMap::new(),
         stack: Vec::new(),
         post: Vec::new(),
+        toolchain: m.toolchain.clone(),
+        needs: HashMap::new(),
     };
     for d in &deps {
         walk.visit(d)?;
     }
+    // Libraries only dev-dependencies reach are for test programs alone.
+    let main: Vec<String> = m.dependencies()?.into_iter().map(|d| d.name).collect();
+    let reached: Vec<String> = walk.closure(&main).into_iter().map(|b| b.name).collect();
     let Walk { post, mut built, .. } = walk;
-    Ok(post.iter().rev().filter_map(|n| built.remove(n)).collect())
+    Ok(post
+        .iter()
+        .rev()
+        .filter_map(|n| built.remove(n))
+        .map(|mut b| {
+            b.dev = !reached.contains(&b.name);
+            b
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -388,6 +428,106 @@ mod tests {
     }
 
     #[test]
+    fn headers_plus_sources_without_a_build_table_is_not_silently_header_only() {
+        let dir = tree("fmtlike", &[("include/f.h", "int f(void);\n"), ("src/f.cc", "int f(void){return 1;}\n")]);
+        let e = prepare(&dep("fmt", None), &dir).map(|_| ()).unwrap_err();
+        assert!(e.contains("fmt") && e.contains("[dependencies.fmt.build]") && e.contains("src/f.cc"), "{e}");
+        let ok = prepare(&dep("fmt", spec(&["src/*.cc"], &["include"])), &dir);
+        assert!(ok.is_ok(), "a build table makes it buildable");
+    }
+
+    #[test]
+    fn a_leftover_lock_file_does_not_block_and_a_held_one_does() {
+        let dir = temp("flock");
+        let path = dir.join("x.lock");
+        std::fs::write(&path, "99999").unwrap(); // left by a killed run
+        let first = BuildLock::acquire(path.clone()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p2 = path.clone();
+        let t = std::thread::spawn(move || {
+            let _second = BuildLock::acquire(p2).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "waits while held");
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("proceeds once released");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn the_build_key_depends_on_which_files_are_built() {
+        let a = build_key("h", "cc:1", Profile::Debug, "c17", "", "sources=*.c");
+        assert_ne!(a, build_key("h", "cc:1", Profile::Debug, "c17", "", "sources=src/*.c"));
+    }
+
+    #[test]
+    fn a_library_is_built_with_the_projects_compiler_pin() {
+        if !have_cc() {
+            return;
+        }
+        let fx = fixture("pin");
+        let d = fx.publish("zl", &[("zl.c", "int zl(void){return 1;}\n")]);
+        let d = Dependency { build: Some(BuildSpec { sources: vec!["*.c".into()], include: vec![], std: None }), ..d };
+        let mut m = fx.project(&[d]);
+        m.toolchain.c = Some("no-such-compiler-xyz".into());
+        let e = build_all(&fx.cache, &m, Profile::Debug, false, &mut Lock::empty()).map(|_| ()).unwrap_err();
+        assert!(e.contains("no-such-compiler-xyz") || e.contains("zl"), "{e}");
+    }
+
+    #[test]
+    fn headers_of_libraries_deeper_than_one_level_reach_the_library_that_needs_them() {
+        if !have_cc() {
+            return;
+        }
+        let fx = fixture("deep");
+        let lib = |name: &str, extra: &str, body: &str, header: &str| {
+            fx.publish(
+                name,
+                &[
+                    ("cforge.toml", &cforge_toml(name, "lib", extra)),
+                    ("src/x.c", body),
+                    (&format!("include/{name}.h"), header),
+                ],
+            )
+        };
+        let pin = |d: &Dependency| match &d.source {
+            Source::Url { url, sha256 } => format!("{} = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n", d.name),
+            _ => unreachable!(),
+        };
+        let lowest = fx.publish(
+            "lowest",
+            &[
+                ("cforge.toml", &cforge_toml("lowest", "lib", "")),
+                ("src/l.c", "int lowest(void){return 1;}\n"),
+                ("include/lowest.h", "int lowest(void);\n"),
+            ],
+        );
+        let low = lib(
+            "low",
+            &format!("[dependencies]\n{}", pin(&lowest)),
+            "#include <lowest.h>\nint low(void){return lowest();}\n",
+            "#include <lowest.h>\nint low(void);\n",
+        );
+        let mid = lib(
+            "mid",
+            &format!("[dependencies]\n{}", pin(&low)),
+            "#include <low.h>\nint mid(void){return low();}\n",
+            "int mid(void);\n",
+        );
+        let built = build_all(&fx.cache, &fx.project(&[mid]), Profile::Debug, false, &mut Lock::empty());
+        assert!(built.is_ok(), "{:?}", built.err());
+    }
+
+    #[test]
+    fn a_header_only_library_that_ships_tests_and_examples_is_still_header_only() {
+        let dir = tree(
+            "hdrtests",
+            &[("include/h.h", "#define H 1\n"), ("tests/t.cpp", "int main(){}\n"), ("docs/example.c", "int x;\n")],
+        );
+        assert_eq!(prepare(&dep("h", None), &dir).unwrap().manifest.project.kind, Kind::HeaderOnly);
+    }
+
+    #[test]
     fn no_manifest_and_no_build_table_says_what_to_add() {
         let dir = tree("nothing", &[("README", "x")]);
         let e = prepare(&dep("lonely", None), &dir).map(|_| ()).unwrap_err();
@@ -410,14 +550,14 @@ mod tests {
 
     #[test]
     fn the_build_key_changes_with_flags_mode_compiler_standard_and_source() {
-        let base = build_key("h", "cc:1", Profile::Debug, "c17", "");
-        assert_eq!(base, build_key("h", "cc:1", Profile::Debug, "c17", ""));
+        let base = build_key("h", "cc:1", Profile::Debug, "c17", "", "");
+        assert_eq!(base, build_key("h", "cc:1", Profile::Debug, "c17", "", ""));
         for other in [
-            build_key("h2", "cc:1", Profile::Debug, "c17", ""),
-            build_key("h", "cc:2", Profile::Debug, "c17", ""),
-            build_key("h", "cc:1", Profile::Release, "c17", ""),
-            build_key("h", "cc:1", Profile::Debug, "c11", ""),
-            build_key("h", "cc:1", Profile::Debug, "c17", "-DX"),
+            build_key("h2", "cc:1", Profile::Debug, "c17", "", ""),
+            build_key("h", "cc:2", Profile::Debug, "c17", "", ""),
+            build_key("h", "cc:1", Profile::Release, "c17", "", ""),
+            build_key("h", "cc:1", Profile::Debug, "c11", "", ""),
+            build_key("h", "cc:1", Profile::Debug, "c17", "-DX", ""),
         ] {
             assert_ne!(base, other);
         }

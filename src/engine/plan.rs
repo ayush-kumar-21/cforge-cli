@@ -55,7 +55,7 @@ pub fn source_lang(p: &Path) -> Option<Lang> {
 
 /// The compiler for the project's language: the manifest pin if any, else
 /// the platform choice. `cl` is refused because its flags differ from GCC's.
-fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
+pub fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
     let (pin, default): (&Option<String>, fn() -> String) = match m.project.language {
         Lang::C => (&m.toolchain.c, crate::platform::c_compiler),
         Lang::Cpp => (&m.toolchain.cxx, crate::platform::cxx_compiler),
@@ -123,6 +123,10 @@ struct Ctx {
     /// Dependency archives and their link flags, added to every link step.
     dep_archives: Vec<PathBuf>,
     dep_flags: Vec<String>,
+    /// The same for dev-dependencies, which only test programs get.
+    dev_inc: Vec<String>,
+    dev_archives: Vec<PathBuf>,
+    dev_flags: Vec<String>,
     libs: Vec<String>,
     steps: Vec<Step>,
     seen: HashSet<PathBuf>,
@@ -131,11 +135,16 @@ struct Ctx {
 impl Ctx {
     /// The object file for `src`, adding its compile step the first time.
     fn object(&mut self, src: &Path) -> PathBuf {
+        self.object_as(src, false)
+    }
+
+    fn object_as(&mut self, src: &Path, test: bool) -> PathBuf {
         let mut obj = self.mode_dir.join("obj").join(src).into_os_string();
         obj.push(".o");
         let obj = PathBuf::from(obj);
         if self.seen.insert(obj.clone()) {
-            let flags: Vec<String> = self.inc.iter().chain(&self.extra).cloned().collect();
+            let dev: &[String] = if test { &self.dev_inc } else { &[] };
+            let flags: Vec<String> = self.inc.iter().chain(dev).chain(&self.extra).cloned().collect();
             let argv = compile_argv(&self.compiler, &self.std, self.mode, src, &obj, &self.include, &flags);
             let mut dep = obj.clone().into_os_string();
             dep.push(".d");
@@ -151,6 +160,10 @@ impl Ctx {
     }
 
     fn link(&mut self, output: &Path, inputs: Vec<PathBuf>) {
+        self.link_as(output, inputs, false)
+    }
+
+    fn link_as(&mut self, output: &Path, inputs: Vec<PathBuf>, test: bool) {
         // CFLAGS/CXXFLAGS go to the link too: -fsanitize, -pthread, -m32 need it.
         let mut argv = compiler_argv(&self.compiler);
         argv.extend(self.extra.iter().cloned());
@@ -158,11 +171,13 @@ impl Ctx {
         argv.push("-o".into());
         argv.push(output.to_string_lossy().into_owned());
         let mut inputs = inputs;
-        for a in &self.dep_archives {
+        let dev: &[PathBuf] = if test { &self.dev_archives } else { &[] };
+        for a in dev.iter().chain(&self.dep_archives) {
             argv.push(a.to_string_lossy().into_owned());
             inputs.push(a.clone());
         }
-        argv.extend(self.dep_flags.iter().cloned());
+        let dev_flags: &[String] = if test { &self.dev_flags } else { &[] };
+        argv.extend(dev_flags.iter().chain(&self.dep_flags).cloned());
         argv.extend(self.libs.iter().map(|l| format!("-l{l}")));
         self.steps.push(Step { kind: StepKind::Link, output: output.to_path_buf(), inputs, argv, depfile: None });
     }
@@ -196,10 +211,31 @@ pub fn plan_ext(m: &Manifest, root: &Path, opts: &Options, extras: &Extras) -> R
     plan_with(m, root, opts, split_flags(&std::env::var(var).unwrap_or_default()), extras)
 }
 
+fn inc_flags(own: &[PathBuf], deps: &[&crate::deps::build::Built]) -> Vec<String> {
+    own.iter()
+        .flat_map(|p| ["-I".to_string(), p.to_string_lossy().into_owned()])
+        .chain(
+            deps.iter()
+                .flat_map(|d| d.include_dirs.iter())
+                .flat_map(|p| ["-isystem".to_string(), p.to_string_lossy().into_owned()]),
+        )
+        .chain(deps.iter().flat_map(|d| d.system_flags.iter().cloned()))
+        .collect()
+}
+
+fn link_flags(deps: &[&crate::deps::build::Built]) -> Vec<String> {
+    deps.iter()
+        .flat_map(|d| d.lib_dirs.iter().map(|p| format!("-L{}", p.display())))
+        .chain(deps.iter().flat_map(|d| d.libs.iter().map(|l| format!("-l{l}"))))
+        .collect()
+}
+
 fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extras: &Extras) -> Result<Plan, String> {
     let lang = m.project.language;
     let std = opts.standard.clone().unwrap_or_else(|| m.project.standard.clone());
     crate::manifest::validate_standard(lang, &std)?;
+    let (dev_deps, main_deps): (Vec<&crate::deps::build::Built>, Vec<&crate::deps::build::Built>) =
+        extras.deps.iter().partition(|d| d.dev);
     let mut cx = Ctx {
         compiler: compiler(m, root)?,
         std,
@@ -207,26 +243,12 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         mode_dir: Path::new(&m.paths.build).join(opts.mode.dir_name()),
         include: PathBuf::from(&m.paths.include),
         extra,
-        inc: extras
-            .own_includes
-            .iter()
-            .flat_map(|p| ["-I".to_string(), p.to_string_lossy().into_owned()])
-            .chain(
-                extras
-                    .deps
-                    .iter()
-                    .flat_map(|d| d.include_dirs.iter())
-                    .flat_map(|p| ["-isystem".to_string(), p.to_string_lossy().into_owned()]),
-            )
-            .chain(extras.deps.iter().flat_map(|d| d.system_flags.iter().cloned()))
-            .collect(),
-        dep_archives: extras.deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
-        dep_flags: extras
-            .deps
-            .iter()
-            .flat_map(|d| d.lib_dirs.iter().map(|p| format!("-L{}", p.display())))
-            .chain(extras.deps.iter().flat_map(|d| d.libs.iter().map(|l| format!("-l{l}"))))
-            .collect(),
+        inc: inc_flags(extras.own_includes.as_slice(), &main_deps),
+        dep_archives: main_deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
+        dep_flags: link_flags(&main_deps),
+        dev_inc: inc_flags(&[], &dev_deps),
+        dev_archives: dev_deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
+        dev_flags: link_flags(&dev_deps),
         libs: m
             .link
             .libs
@@ -313,10 +335,10 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             if files.is_empty() {
                 continue;
             }
-            let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object(f)).collect();
+            let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object_as(f, true)).collect();
             inputs.extend(shared.iter().cloned());
             let out = cx.mode_dir.join("tests").join(format!("{tname}{EXE}"));
-            cx.link(&out, inputs);
+            cx.link_as(&out, inputs, true);
             targets.push(Target { name: tname, output: out, is_test: true, is_bin: true });
         }
     }
@@ -616,7 +638,46 @@ mod tests {
             libs: vec!["m".into()],
             lib_dirs: vec![PathBuf::from(format!("/cache/{name}/lib"))],
             system_flags: vec![format!("-D{}_X", name.to_uppercase())],
+            dev: false,
         }
+    }
+
+    #[test]
+    fn dev_dependencies_reach_test_programs_only() {
+        let root = tree("devdeps", &["src/main.c", "tests/t/main.c"]);
+        let mut dev = built("dlib");
+        dev.dev = true;
+        let extras = Extras { deps: vec![dev, built("zlib")], ..Extras::default() };
+        let p = plan_ext(&manifest(Lang::C, Kind::Bin), &root, &opts(Profile::Debug, true), &extras).unwrap();
+        let step =
+            |out: &str| p.steps.iter().find(|s| s.output.to_string_lossy().ends_with(out)).unwrap().argv.join(" ");
+        for (out, has_dev) in [("src/main.c.o", false), ("tests/t/main.c.o", true)] {
+            let line = step(out);
+            assert_eq!(line.contains("/cache/dlib/include"), has_dev, "{line}");
+            assert!(line.contains("/cache/zlib/include"), "{line}");
+        }
+        let (main_link, test_link) = (step("debug/demo"), step("tests/t"));
+        assert!(!main_link.contains("libdlib.a") && !main_link.contains("-DDLIB_X"), "{main_link}");
+        assert!(
+            test_link.contains("libdlib.a") && test_link.find("libdlib.a") < test_link.find("libzlib.a"),
+            "{test_link}"
+        );
+        // the same main program is planned identically with or without tests
+        let without = plan_ext(
+            &manifest(Lang::C, Kind::Bin),
+            &root,
+            &opts(Profile::Debug, false),
+            &Extras { deps: vec![built("zlib")], ..Extras::default() },
+        )
+        .unwrap();
+        let only = |plan: &Plan| {
+            plan.steps
+                .iter()
+                .filter(|s| !s.output.to_string_lossy().contains("tests"))
+                .map(|s| s.argv.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(only(&p), only(&without), "building tests does not change how the program is built");
     }
 
     #[test]

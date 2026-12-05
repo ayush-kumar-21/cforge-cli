@@ -275,14 +275,14 @@ that it records in `cforge.lock`, builds it with its own engine as a static
 library, and links it. There is no package manager and no central index.
 
 ```sh
-cforge add fmt --git https://github.com/fmtlib/fmt --tag 11.0.2   # a GitHub tag
+cforge add json --git https://github.com/nlohmann/json --tag v3.11.3   # a GitHub tag
 cforge add zlib --url https://example.org/zlib-1.3.tar.gz --sha256 <hex>
 cforge add m --system                                              # libm, openssl, ...
 cforge add testkit --git https://github.com/o/testkit --rev <40-hex commit> --dev
-cforge remove fmt
+cforge remove json
 cforge lock      # fetch what cforge.lock does not cover yet
 cforge sync      # fetch and build everything so later builds need no network
-cforge update    # fetch again (all, or: cforge update fmt)
+cforge update    # fetch again (all, or: cforge update json)
 cforge tree      # the project and its libraries, transitive ones indented
 ```
 
@@ -301,7 +301,8 @@ also forbids the network (for CI).
   sources = ["src/*.c"]      # `*` inside a name; no `**`
   include = ["include"]
   ```
-  A library with only headers needs none of this.
+  A library with only headers needs none of this; one that ships sources but no
+  `cforge.toml` (like fmt) is refused until you add the table.
 - **System libraries** (`--system`) are found through `pkg-config` files or in
   the usual library folders. If one is missing, cforge prints how to install it
   but never runs an installer.

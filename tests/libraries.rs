@@ -103,6 +103,38 @@ fn the_same_name_from_two_sources_is_an_error_naming_both() {
 }
 
 #[test]
+fn locked_and_frozen_forbid_commands_that_change_dependencies() {
+    let d = project("lockedcmds");
+    for flag in ["--locked", "--frozen"] {
+        for cmd in [&["add", "m", "--system"][..], &["lock"], &["update"], &["remove", "m"]] {
+            let mut args = cmd.to_vec();
+            args.push(flag);
+            let out = run(&d, &args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+            assert!(text(&out.stderr).contains(flag), "{args:?}: {}", text(&out.stderr));
+        }
+    }
+    assert!(
+        !d.join("cforge.lock").is_file()
+            || !std::fs::read_to_string(d.join("cforge.lock")).unwrap().contains("name = \"m\"")
+    );
+    std::fs::write(
+        d.join("cforge.toml"),
+        std::fs::read_to_string(d.join("cforge.toml"))
+            .unwrap()
+            .replace("[dependencies]", "[dependencies]\nm = { system = true }"),
+    )
+    .unwrap();
+    let out = run(&d, &["sync", "--locked"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("out of date"), "{}", text(&out.stderr));
+    assert!(
+        !std::fs::read_to_string(d.join("cforge.lock")).unwrap().contains("name = \"m\""),
+        "--locked never writes the lock"
+    );
+}
+
+#[test]
 fn list_search_and_deps_point_to_tree_and_add() {
     let d = project("gone");
     for cmd in ["list", "search", "deps"] {

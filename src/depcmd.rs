@@ -65,9 +65,9 @@ pub fn update(root: &Path, cache: &Cache, names: &[String]) -> Result<(), String
 
 /// Fetches and builds every dependency for `mode`, tests' included, so a
 /// later build has nothing left to do for them.
-pub fn sync(root: &Path, cache: &Cache, mode: Profile) -> Result<(), String> {
+pub fn sync(root: &Path, cache: &Cache, mode: Profile, policy: Policy) -> Result<(), String> {
     let m = manifest::load(root)?;
-    deps::prepare_build(cache, &m, root, mode, true, Policy::Update)?;
+    deps::prepare_build(cache, &m, root, mode, true, policy)?;
     crate::platform::status("Dependencies are fetched and built");
     Ok(())
 }
@@ -293,7 +293,7 @@ mod tests {
         assert!(before.contains("\n  mid  "), "{before}");
         assert!(before.contains("\n    low  (not locked; run `cforge sync`)"), "{before}");
         if crate::platform::command_exists("cc") && crate::platform::command_exists("ar") {
-            sync(&root, &cache, Profile::Debug).unwrap();
+            sync(&root, &cache, Profile::Debug, Policy::Update).unwrap();
             let after = tree(&root, &cache).unwrap();
             assert!(after.contains("\n    low  "), "{after}");
             assert!(!after.contains("not locked"), "{after}");
