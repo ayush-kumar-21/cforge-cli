@@ -104,3 +104,33 @@ fn package_of_a_project_with_nothing_to_ship_fails_plainly() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("nothing to ship"), "{}", text(&out.stderr));
 }
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn install_then_run_from_the_prefix_then_uninstall() {
+    let (base, app) = new_project("install", "c", Some("console-app"));
+    let prefix = base.join("prefix");
+    let p = prefix.to_string_lossy().into_owned();
+    ok(&run(&app, &["install", "--prefix", &p]), "install");
+    let exe = prefix.join("bin").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    assert!(Command::new(&exe).output().unwrap().status.code().is_some(), "the installed program runs");
+    assert!(prefix.join("share/cforge/receipts/app.toml").is_file());
+    ok(&run(&app, &["install", "--prefix", &p]), "reinstall over its own files");
+    ok(&run(&app, &["uninstall", "app", "--prefix", &p]), "uninstall");
+    assert!(!exe.exists() && !prefix.join("share/cforge/receipts/app.toml").exists());
+}
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn install_never_overwrites_or_touches_what_it_did_not_install() {
+    let (base, app) = new_project("foreign", "c", Some("console-app"));
+    let prefix = base.join("prefix");
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    let mine = prefix.join("bin").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&mine, "my own program").unwrap();
+    let p = prefix.to_string_lossy().into_owned();
+    let out = run(&app, &["install", "--prefix", &p]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("--force"), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own program");
+}

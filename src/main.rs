@@ -6,6 +6,7 @@ mod deps;
 mod doctor;
 mod engine;
 mod flags;
+mod install;
 mod lockfile;
 mod manifest;
 mod migrate;
@@ -48,6 +49,12 @@ pub fn usage() -> ! {
     println!();
     println!("PACKAGING");
     row("package", "", "Archive the built programs, library and headers (release by default)");
+    row(
+        "install",
+        "[--prefix <dir>] [--force]",
+        "Copy the built programs, library and headers under a prefix (default ~/.local)",
+    );
+    row("uninstall", "<name> [--prefix <dir>]", "Remove what 'install' put there (files you changed are kept)");
     println!();
     println!("LANGUAGE STANDARD");
     row("std", "<value>", "Set the project's standard, e.g. c++20 or c17");
@@ -208,6 +215,14 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("sync", _) => Some("Usage: cforge sync [--release]\n\nFetches and builds every library (tests' included) for the mode."),
         ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
         ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
+        ("install", _) => Some(
+            "Usage: cforge install [--prefix <dir>] [--force]\n\n\
+             Builds (release) and copies programs to <prefix>/bin, the library to <prefix>/lib, headers to\n\
+             <prefix>/include, and LICENSE/README to <prefix>/share/doc/<name>. Default prefix: ~/.local\n\
+             (Windows: %LOCALAPPDATA%\\Programs\\cforge). A file cforge did not install is never replaced\n\
+             unless you pass --force. A receipt in <prefix>/share/cforge/receipts lets 'uninstall' undo it.",
+        ),
+        ("uninstall", _) => Some("Usage: cforge uninstall <name> [--prefix <dir>]\n\nRemoves the files 'install' put there, except ones you changed since."),
         ("package", _) => Some(
             "Usage: cforge package [--profile <name>]\n\n\
              Builds (release unless told otherwise) and writes build/package/<name>-<version>-<os>-<arch>.tar.gz\n\
@@ -417,9 +432,17 @@ fn main() {
                 die(&e);
             }
         }
-        "install" | "bindings" => {
-            unavailable(cmd, "not available yet in this version (it is coming back without CMake)")
+        "install" => {
+            if let Err(e) = install::install_project(args) {
+                die(&e);
+            }
         }
+        "uninstall" => {
+            if let Err(e) = install::uninstall_cmd(args) {
+                die(&e);
+            }
+        }
+        "bindings" => unavailable(cmd, "not available yet in this version (it is coming back without CMake)"),
         "list" | "search" | "deps" => unavailable(
             cmd,
             "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",
