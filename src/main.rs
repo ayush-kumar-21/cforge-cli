@@ -51,8 +51,8 @@ pub fn usage() -> ! {
     row("package", "", "Archive the built programs, library and headers (release by default)");
     row(
         "install",
-        "[--prefix <dir>] [--force]",
-        "Copy the built programs, library and headers under a prefix (default ~/.local)",
+        "[--prefix <dir>] [--force] [--git <url> --tag|--rev | --url <url> --sha256] [--bin <name>]",
+        "Copy the built programs, library and headers under a prefix (default ~/.local); or build and install a program from source",
     );
     row("uninstall", "<name> [--prefix <dir>]", "Remove what 'install' put there (files you changed are kept)");
     println!();
@@ -70,7 +70,11 @@ pub fn usage() -> ! {
     println!();
     println!("CODE");
     row("generate", "<name>", "Create an empty source file in src/");
-    row("fmt", "[path...]", "Run clang-format over source files");
+    row(
+        "fmt",
+        "[--check] [path...]",
+        "Run clang-format over source files (--check changes nothing; exits 1 if any file would change)",
+    );
     row("lint", "[path...]", "Run clang-tidy over source files");
     row("compdb", "", "Write compile_commands.json for editors and tools");
     println!();
@@ -91,9 +95,6 @@ pub fn usage() -> ! {
     row("--dry-run", "", "Print actions without executing them");
     row("--locked", "", "Fail if cforge.lock is out of date; never write it");
     row("--frozen", "", "Like --locked, and never use the network");
-    println!();
-    println!("Older names still work: new-c-app, new-cpp-app, format, and the templates");
-    println!("cli, lib, header-lib, test, server.");
     println!();
     println!("lang = c | cpp (C and C++ only for now)");
     println!("Run 'cforge new <name>' to scaffold a project folder, or 'cforge init' to use the current one.");
@@ -136,7 +137,7 @@ pub fn usage_error(msg: &str) -> ! {
 /// so an unrecognized pair just falls back to the global usage screen.
 fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
     let text: Option<&str> = match (cmd, sub) {
-        ("new", _) | ("new-c-app", _) | ("new-cpp-app", _) => Some(
+        ("new", _) => Some(
             "Usage: cforge new <name> [--lang <c|cpp>] [--std <value>] [--template <name>] [--git]\n\n\
              Creates <name>/ with a cforge.toml, a cforge.lock and the source folders.\n\
              No git repository is created unless you pass --git.\n\n\
@@ -216,7 +217,9 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
         ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
         ("install", _) => Some(
-            "Usage: cforge install [--prefix <dir>] [--force]\n\n\
+            "Usage: cforge install [--prefix <dir>] [--force]\n       cforge install --git <url> --tag|--rev <v> | --url <url> --sha256 <hex> [--bin <name>] [--prefix <dir>]\n\n\
+             With --git or --url, downloads a program, verifies it and builds and installs it (only --bin <name> if given);\n\
+             nothing the program ships is run.\n\n\
              Builds (release) and copies programs to <prefix>/bin, the library to <prefix>/lib, headers to\n\
              <prefix>/include, and LICENSE/README to <prefix>/share/doc/<name>. Default prefix: ~/.local\n\
              (Windows: %LOCALAPPDATA%\\Programs\\cforge). A file cforge did not install is never replaced\n\
@@ -230,7 +233,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              include/, plus LICENSE and README. The same inputs give the same bytes.",
         ),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
-        ("fmt", _) | ("format", _) => Some("Usage: cforge fmt [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests)."),
+        ("fmt", _) => Some("Usage: cforge fmt [--check] [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests). With --check nothing is changed and the exit code is 1 if any file would change."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: src, include, tests)."),
         ("compdb", _) => Some("Usage: cforge compdb\n\nWrites compile_commands.json at the project root."),
         _ => None,
@@ -403,9 +406,6 @@ fn main() {
 
     match cmd {
         "new" => new_command(args, None),
-        // Older shortcuts: the language is picked by which command you type.
-        "new-c-app" => new_command(args, Some(Lang::C)),
-        "new-cpp-app" => new_command(args, Some(Lang::Cpp)),
         "new-objc-app" | "new-objcpp-app" | "new-rust-app" => {
             unavailable(cmd, "not supported in this version (cforge builds C and C++ for now)")
         }
@@ -493,7 +493,7 @@ fn main() {
             let name = remaining.first().map(|s| s.as_str()).unwrap_or("");
             project::generate(name, lang.as_deref().map(project::parse_lang));
         }
-        "fmt" | "format" => codetools::format(args),
+        "fmt" => codetools::format(args),
         "lint" => codetools::lint(args),
         "compdb" => codetools::compdb(),
         "self-update" => selfmgmt::update_self(),

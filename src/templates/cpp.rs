@@ -1,6 +1,7 @@
 //! C++ templates: idiomatic modern C++ (RAII, std::string/std::vector,
 //! iostream), same shape as the other languages' templates so the five
-//! categories (cli/lib/header-lib/test/server) mean the same thing
+//! categories (console-app, library, header-only-library, tested-app,
+//! network-service) mean the same thing
 //! everywhere — see `templates/mod.rs`.
 use super::{public_header_dir, scaffold_files, test_dir};
 use crate::manifest::Paths;

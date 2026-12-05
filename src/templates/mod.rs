@@ -19,18 +19,8 @@ use std::path::{Path, PathBuf};
 
 pub const TEMPLATES: &[&str] = &["console-app", "library", "header-only-library", "tested-app", "network-service"];
 
-/// Pre-0.2 names, still accepted so existing scripts keep working.
-const OLD_NAMES: &[(&str, &str)] = &[
-    ("cli", "console-app"),
-    ("lib", "library"),
-    ("header-lib", "header-only-library"),
-    ("test", "tested-app"),
-    ("server", "network-service"),
-];
-
-/// The current name for `name`, whether it is already current or an old one.
+/// The current name for `name`, if it is one.
 pub fn canonical_template(name: &str) -> Option<&'static str> {
-    let name = OLD_NAMES.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| new);
     TEMPLATES.iter().find(|t| **t == name).copied()
 }
 
@@ -156,22 +146,6 @@ mod tests {
     #[test]
     fn network_service_links_winsock_on_windows() {
         assert_eq!(windows_libs_for("network-service"), ["ws2_32"]);
-        assert_eq!(windows_libs_for("server"), ["ws2_32"]);
         assert!(windows_libs_for("console-app").is_empty());
-    }
-
-    #[test]
-    fn old_and_new_template_names_resolve_to_the_new_name() {
-        for (old, new) in [
-            ("cli", "console-app"),
-            ("lib", "library"),
-            ("header-lib", "header-only-library"),
-            ("test", "tested-app"),
-            ("server", "network-service"),
-        ] {
-            assert_eq!(canonical_template(old), Some(new));
-            assert_eq!(canonical_template(new), Some(new));
-        }
-        assert_eq!(canonical_template("nope"), None);
     }
 }

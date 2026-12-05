@@ -119,16 +119,6 @@ fn every_template_name_is_covered_by_the_matrix() {
 
 #[test]
 #[ignore = "builds a real project with a compiler"]
-fn old_template_names_and_shortcuts_still_work() {
-    let base = scratch_dir("old_names");
-    assert_ok(&run(&base, &["new-c-app", "a", "--template", "cli"]), "new-c-app --template cli");
-    build_without_warnings(&base.join("a"), "build of the 'cli' template");
-    assert_ok(&run(&base, &["new", "b", "--lang", "cpp", "--template", "test"]), "template 'test'");
-    assert_ok(&run(&base.join("b"), &["test"]), "tests of old-named template");
-}
-
-#[test]
-#[ignore = "builds a real project with a compiler"]
 fn release_build_uses_release_folder() {
     let base = scratch_dir("release");
     assert_ok(&run(&base, &["new", "p", "--lang", "c", "--template", "console-app"]), "new");
