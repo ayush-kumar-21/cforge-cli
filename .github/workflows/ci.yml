@@ -65,6 +65,8 @@ jobs:
       - run: cargo test --locked --test packaging -- --ignored --test-threads=1
       # publish (dry run), doc (no doxygen) and watch (rebuild on edit) end to end.
       - run: cargo test --locked --test commands -- --ignored --test-threads=1
+      # Speed guard: a build with nothing changed stays far cheaper than the first; prints timings per platform.
+      - run: cargo test --locked --test speed -- --ignored --nocapture --test-threads=1
 
   # Two gates nothing above covers. Both are cheap and Ubuntu-only: neither
   # is platform-dependent, so paying for them 3x in the matrix buys nothing.
