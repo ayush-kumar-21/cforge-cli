@@ -60,7 +60,9 @@ pub fn load_receipt(prefix: &Path, name: &str) -> Result<Option<Receipt>, String
     }
 }
 
-fn write_atomic(path: &Path, data: &[u8], exec: bool) -> Result<(), String> {
+/// Writes through a fresh temporary file and renames it into place, so a link
+/// at either name is replaced, never followed.
+pub(crate) fn write_atomic(path: &Path, data: &[u8], exec: bool) -> Result<(), String> {
     let tmp = path.with_file_name(format!(
         "{}.cforge-tmp-{}",
         path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),

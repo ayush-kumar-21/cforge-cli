@@ -131,7 +131,12 @@ pub fn compdb() {
     if f.dry_run {
         return;
     }
-    fs::write("compile_commands.json", compile_commands_json(&root, &plan)).unwrap_or_else(|e| {
+    crate::install::write_atomic(
+        Path::new("compile_commands.json"),
+        compile_commands_json(&root, &plan).as_bytes(),
+        false,
+    )
+    .unwrap_or_else(|e| {
         eprintln!("Error: could not write compile_commands.json: {e}");
         std::process::exit(1);
     });
@@ -181,8 +186,13 @@ pub fn lint(paths: &[String]) {
     // The database lives in the build folder, not in the project's root.
     let dir = root.join(&m.paths.build);
     if !f.dry_run {
-        let write = fs::create_dir_all(&dir)
-            .and_then(|()| fs::write(dir.join("compile_commands.json"), compile_commands_json(&root, &plan)));
+        let write = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
+            crate::install::write_atomic(
+                &dir.join("compile_commands.json"),
+                compile_commands_json(&root, &plan).as_bytes(),
+                false,
+            )
+        });
         if let Err(e) = write {
             eprintln!("Error: could not write {}: {e}", dir.join("compile_commands.json").display());
             std::process::exit(1);

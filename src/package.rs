@@ -136,11 +136,7 @@ pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, S
     let dir = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dest.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let put = |path: &Path, data: &[u8]| -> Result<(), String> {
-        let tmp = path.with_extension("tmp-cforge");
-        std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
-    };
+    let put = |path: &Path, data: &[u8]| -> Result<(), String> { crate::install::write_atomic(path, data, false) };
     put(dest, &bytes)?;
     put(&dest.with_file_name(format!("{file}.sha256")), format!("{hash}  {file}\n").as_bytes())?;
     Ok(hash)
