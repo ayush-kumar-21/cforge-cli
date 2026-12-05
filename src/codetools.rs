@@ -16,13 +16,16 @@ fn default_roots(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Recursive: sources may sit in subfolders of src/. With no paths given, hidden
-/// folders and any folder named like the build folder are skipped.
+/// folders and the project's build folder are skipped (a source folder that
+/// merely shares the build folder's name is not).
 fn collect_source_files_in(root: &Path, paths: &[String]) -> Vec<PathBuf> {
     let given = !paths.is_empty();
     let build = crate::manifest::load(root).map(|m| m.paths.build).unwrap_or_else(|_| "build".into());
     let roots: Vec<PathBuf> = if given { paths.iter().map(PathBuf::from).collect() } else { default_roots(root) };
-    let enter =
-        |p: &Path| given || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && n != build);
+    let build_dir = root.join(&build);
+    let enter = |p: &Path| {
+        given || (p != build_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.')))
+    };
     let mut files = Vec::new();
     let mut visited = Default::default();
     for r in &roots {
@@ -271,13 +274,13 @@ mod tests {
     }
 
     #[test]
-    fn fmt_default_paths_skip_hidden_and_build_folders() {
+    fn fmt_default_paths_skip_hidden_folders_but_not_source_folders_named_build() {
         let d = tree("fmtroots", &["src/a.c", "src/build/b.c", "src/.hidden/c.c", "include/h.h", "tests/t/main.c"]);
         let names: Vec<String> = collect_source_files_in(&d, &[])
             .iter()
             .map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/"))
             .collect();
-        assert_eq!(names, ["include/h.h", "src/a.c", "tests/t/main.c"]);
+        assert_eq!(names, ["include/h.h", "src/a.c", "src/build/b.c", "tests/t/main.c"]);
         let explicit = collect_source_files_in(&d, &["src/build".to_string()]);
         assert_eq!(explicit.len(), 1, "an explicit path is honoured");
     }

@@ -37,6 +37,18 @@ impl Env {
     }
 }
 
+/// The same folder however it is spelled: through a link, with `..`, or (on
+/// Windows) in another letter case.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return x == y;
+    }
+    cfg!(windows) && a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
 fn finding(level: Level, name: &str, detail: impl Into<String>) -> Finding {
     Finding { level, name: name.into(), detail: detail.into() }
 }
@@ -106,7 +118,7 @@ pub fn checks(root: &Path, cache: &Cache, prefix: &Path, env: &Env) -> Vec<Findi
         out.push(finding(Level::Warn, "git", "not found (only `cforge new --git` needs it)"));
     }
     let bin = prefix.join("bin");
-    if prefix.join("share/cforge/receipts").is_dir() && !env.path_dirs.iter().any(|d| d == &bin) {
+    if prefix.join("share/cforge/receipts").is_dir() && !env.path_dirs.iter().any(|d| same_dir(d, &bin)) {
         out.push(finding(
             Level::Warn,
             "PATH",
@@ -307,5 +319,16 @@ mod tests {
         assert!(checks(&root, &cache, &prefix, &env()).iter().any(|f| f.name == "PATH" && f.level == Level::Warn));
         let on_path = Env { path_dirs: vec![prefix.join("bin")], ..env() };
         assert!(checks(&root, &cache, &prefix, &on_path).iter().all(|f| f.name != "PATH"));
+    }
+
+    #[test]
+    fn a_path_entry_spelled_differently_still_counts_as_the_prefix_bin() {
+        let (root, cache, prefix) = project("pathspell");
+        std::fs::create_dir_all(prefix.join("share/cforge/receipts")).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        // The same folder through a `..` and a trailing slash.
+        let odd = prefix.join("share").join("..").join("bin").join("");
+        let env = Env { path_dirs: vec![odd], ..env() };
+        assert!(checks(&root, &cache, &prefix, &env).iter().all(|f| f.name != "PATH"));
     }
 }

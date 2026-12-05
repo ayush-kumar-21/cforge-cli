@@ -445,9 +445,6 @@ fn main() {
 
     match cmd {
         "new" => new_command(args),
-        "new-objc-app" | "new-objcpp-app" | "new-rust-app" => {
-            unavailable(cmd, "not supported in this version (cforge builds C and C++ for now)")
-        }
         "init" => {
             let git = args.iter().any(|a| a == "--git");
             let (lang, _) = split_value_flag(args, "--lang");

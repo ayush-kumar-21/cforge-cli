@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Faster builds
+- Deciding that nothing changed is about 3.5 times faster (400-file project: 130 ms to 37 ms). Each file's hash is kept with the size and modified time it was taken at and reused while those match (a file edited just after being hashed is always read again), a header shared by many files is hashed once, and the compiler is looked up once per run.
+- Steps now run as soon as what they need is built, instead of waiting for every compile to finish: a program links while other files still compile, and bigger sources start first.
+
+### Fixes
+- Two installs or uninstalls into one prefix at the same time can no longer interleave; the second says so.
+- `uninstall` removes only the folders `install` created, never an empty folder that was already there; a reinstall keeps track of them.
+- Installing over a program that came from a different source now warns.
+- `fmt` and `lint` no longer skip a source folder such as `src/build/` just because it shares the build folder's name.
+- `cforge doctor` recognises the install folder on `PATH` however it is spelled (links, `..`, letter case on Windows).
+- Removed the dead `new-objc-app`, `new-objcpp-app` and `new-rust-app` entries.
+
 ### New commands
 - `cforge check` (compile without linking), `cforge bench` (programs in `benches/`),
   `cforge watch` (re-run build/check/test/bench/lint on changes), `cforge doc`
