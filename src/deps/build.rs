@@ -286,7 +286,8 @@ impl Walk<'_> {
         }
         if m.project.kind != Kind::HeaderOnly {
             let _guard = BuildLock::acquire(fetched.dir.join(format!("{}.lock", m.paths.build)))?;
-            let opts = plan::Options { mode: self.mode, standard: None, tests: false };
+            let opts =
+                plan::Options { mode: self.mode, standard: None, tests: false, benches: false, compile_only: false };
             let (_, done) = crate::engine::exec::build_manifest(&fetched.dir, m, &opts, None, &p.extras)
                 .map_err(|e| format!("building dependency {:?}: {e}", d.name))?;
             let note = if done.ran == 0 { " (cached)" } else { "" };
@@ -374,7 +375,8 @@ pub fn build_program(
     let key = build_key(archive_hash, &ident, Profile::Release, &m.project.standard, &cflags, &inputs);
     m.paths.build = format!("build-{key}");
     let _guard = BuildLock::acquire(dir.join(format!("{}.lock", m.paths.build)))?;
-    let opts = plan::Options { mode: Profile::Release, standard: None, tests: false };
+    let opts =
+        plan::Options { mode: Profile::Release, standard: None, tests: false, benches: false, compile_only: false };
     let extras = Extras { deps: built, ..Extras::default() };
     crate::engine::exec::build_manifest(dir, m, &opts, None, &extras).map(|(p, _)| p)
 }

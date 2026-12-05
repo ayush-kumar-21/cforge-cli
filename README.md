@@ -154,12 +154,18 @@ How a project is built:
 | `cforge build [--release]` | Build everything (debug by default) |
 | `cforge run <target> [-- args]` | Build and run a program |
 | `cforge test [filter]` | Build and run the test programs |
+| `cforge check` | Compile every source without linking, to find errors fast |
+| `cforge bench [filter]` | Build (release) and run the programs in `benches/` |
+| `cforge watch [command]` | Run `build`, `check`, `test`, `bench` or `lint` again whenever a file changes |
 | `cforge clean [--all]` | Remove this mode's output (`--all`: every mode) |
 | `cforge std <value>` | Set the language standard |
 | `cforge doctor` | Check the compiler and the project's standard |
 | `cforge toolchain use <lang> <compiler>` | Pin the compiler for this project |
 | `cforge fmt` / `cforge lint` | clang-format / clang-tidy over your sources |
 | `cforge compdb` | Write `compile_commands.json` for editors |
+| `cforge doc` | HTML documentation in `build/doc` (needs Doxygen) |
+| `cforge outdated` | Tag-pinned git libraries that have a newer release |
+| `cforge publish [--tag t] [--public]` | Package and upload to a GitHub release (a draft unless `--public`; needs `gh`) |
 | `cforge info` | Show the project |
 
 `cforge --help` lists everything; `cforge <command> -h` explains one command.

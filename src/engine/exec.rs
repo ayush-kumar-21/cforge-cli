@@ -201,7 +201,13 @@ pub fn build_manifest(
     }
     // Cleaned against the plan *with* tests, so a build that skips them does
     // not throw their objects away; if that plan cannot be made, clean nothing.
-    let everything = plan::Options { mode: opts.mode, standard: opts.standard.clone(), tests: true };
+    let everything = plan::Options {
+        mode: opts.mode,
+        standard: opts.standard.clone(),
+        tests: true,
+        benches: true,
+        compile_only: false,
+    };
     if let Ok(full) = plan::plan_ext(m, root, &everything, extras) {
         remove_stale(&mode_dir.join("obj"), root, &full);
     }
@@ -238,7 +244,7 @@ mod tests {
     }
 
     fn opts() -> plan::Options {
-        plan::Options { mode: Profile::Debug, standard: None, tests: false }
+        plan::Options { mode: Profile::Debug, standard: None, tests: false, benches: false, compile_only: false }
     }
 
     const MAIN: &str = "int main(void) { return 0; }\n";

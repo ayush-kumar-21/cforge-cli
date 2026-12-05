@@ -13,8 +13,13 @@ pub fn parse_lang(s: &str) -> Lang {
     })
 }
 
+/// A folder name as a project name: letters, digits, '_', '-' and '.' stay
+/// (so `my-app` is a fine name); anything else becomes '_', and a leading
+/// '-' or '.' is dropped.
 fn sanitize_project_name(raw: &str) -> String {
-    let s: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    let s: String =
+        raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).collect();
+    let s = s.trim_start_matches(['-', '.']).to_string();
     if s.is_empty() {
         "project".to_string()
     } else {
@@ -205,6 +210,12 @@ pub fn info() {
     }
 }
 
+/// `generate`'s file name: snake_case like the scaffolded files, and never a
+/// path (`../x` or `a/b` cannot leave `src/`).
+fn generated_file_name(name: &str, lang: Lang) -> String {
+    format!("{}.{}", crate::templates::ident(name), if lang == Lang::C { "c" } else { "cpp" })
+}
+
 /// One empty source file in the project's language.
 pub fn generate(name: &str, lang: Option<Lang>) {
     if name.is_empty() {
@@ -214,8 +225,7 @@ pub fn generate(name: &str, lang: Option<Lang>) {
     if lang.is_some_and(|l| l != m.project.language) {
         crate::usage_error(&format!("this project is {}; a project has one language", m.project.language.as_str()));
     }
-    let ext = if m.project.language == Lang::C { "c" } else { "cpp" };
-    let file = Path::new(&m.paths.src).join(format!("{name}.{ext}"));
+    let file = Path::new(&m.paths.src).join(generated_file_name(name, m.project.language));
     if file.exists() {
         fail(&format!("{} already exists.", file.display()));
     }
@@ -296,7 +306,9 @@ mod tests {
 
     #[test]
     fn project_names_are_sanitized() {
-        assert_eq!(sanitize_project_name("my app-1"), "my_app_1");
+        assert_eq!(sanitize_project_name("my app-1"), "my_app-1");
+        assert_eq!(sanitize_project_name("-.hidden"), "hidden");
+        assert_eq!(sanitize_project_name("my-app.v2"), "my-app.v2");
         assert_eq!(sanitize_project_name(""), "project");
     }
 
@@ -406,5 +418,13 @@ mod tests {
             assert!(git_init(Path::new("."), "x\n!src").is_err());
             assert!(!Path::new(".git").exists(), "nothing should be created for an unusable name");
         });
+    }
+
+    #[test]
+    fn generated_files_are_snake_case_and_stay_inside_src() {
+        assert_eq!(generated_file_name("MyThing", Lang::Cpp), "my_thing.cpp");
+        assert_eq!(generated_file_name("my-thing", Lang::C), "my_thing.c");
+        let evil = generated_file_name("../../etc/x", Lang::C);
+        assert!(!evil.contains('/') && !evil.contains(".."), "{evil}");
     }
 }

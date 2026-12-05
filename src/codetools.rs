@@ -61,12 +61,14 @@ fn tool_arg_path(root: &Path, p: PathBuf) -> PathBuf {
 }
 
 /// One line saying how to get a missing tool; nothing is installed for you.
-fn need_tool(tool: &str) {
+pub(crate) fn need_tool(tool: &str) {
     if command_exists(tool) {
         return;
     }
     let how = match platform::os() {
-        platform::Os::Macos => format!("brew install {}", if tool == "clang-format" { "clang-format" } else { "llvm" }),
+        platform::Os::Macos => format!("brew install {}", if tool == "clang-tidy" { "llvm" } else { tool }),
+        platform::Os::Windows if tool == "doxygen" => "winget install DimitriVanHeesch.Doxygen".to_string(),
+        platform::Os::Windows if tool == "gh" => "winget install GitHub.cli".to_string(),
         platform::Os::Windows => "winget install LLVM.LLVM".to_string(),
         _ => format!("apt install {tool}  (or your distribution's package for it)"),
     };
@@ -123,7 +125,13 @@ pub fn compdb() {
         std::process::exit(1);
     });
     let f = crate::flags::get();
-    let opts = crate::engine::plan::Options { mode: f.mode(), standard: f.std, tests: true };
+    let opts = crate::engine::plan::Options {
+        mode: f.mode(),
+        standard: f.std,
+        tests: true,
+        benches: false,
+        compile_only: false,
+    };
     let plan = plan_for_tools(&root, &m, &opts).unwrap_or_else(|e| {
         eprintln!("Error: {e}");
         std::process::exit(1);
@@ -178,7 +186,13 @@ pub fn lint(paths: &[String]) {
         std::process::exit(1);
     });
     let f = crate::flags::get();
-    let opts = crate::engine::plan::Options { mode: f.mode(), standard: f.std, tests: true };
+    let opts = crate::engine::plan::Options {
+        mode: f.mode(),
+        standard: f.std,
+        tests: true,
+        benches: false,
+        compile_only: false,
+    };
     let plan = plan_for_tools(&root, &m, &opts).unwrap_or_else(|e| {
         eprintln!("Error: {e}");
         std::process::exit(1);
@@ -306,7 +320,13 @@ mod tests {
         let lock = crate::deps::lock(&cache, &m, &d, None).unwrap();
         let (deps, missing) = crate::deps::build::cached_headers(&cache, &m, &lock);
         assert!(missing.is_empty(), "{missing:?}");
-        let opts = crate::engine::plan::Options { mode: crate::flags::Profile::Debug, standard: None, tests: true };
+        let opts = crate::engine::plan::Options {
+            mode: crate::flags::Profile::Debug,
+            standard: None,
+            tests: true,
+            benches: false,
+            compile_only: false,
+        };
         let plan =
             crate::engine::plan::plan_ext(&m, &d, &opts, &crate::engine::plan::Extras { deps, ..Default::default() })
                 .unwrap();

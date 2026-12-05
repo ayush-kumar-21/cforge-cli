@@ -28,6 +28,7 @@ pub struct Target {
     pub name: String,
     pub output: PathBuf,
     pub is_test: bool,
+    pub is_bench: bool,
     pub is_bin: bool,
 }
 
@@ -41,6 +42,10 @@ pub struct Options {
     pub mode: Profile,
     pub standard: Option<String>,
     pub tests: bool,
+    /// Also plan the programs in `benches/` (built like tests, run by `cforge bench`).
+    pub benches: bool,
+    /// Plan only the compile steps: `cforge check` does not archive or link.
+    pub compile_only: bool,
 }
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -279,11 +284,17 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         Kind::Bin => {
             let out = cx.mode_dir.join(format!("{name}{EXE}"));
             cx.link(&out, main_objs.clone());
-            targets.push(Target { name: name.clone(), output: out, is_test: false, is_bin: true });
+            targets.push(Target { name: name.clone(), output: out, is_test: false, is_bench: false, is_bin: true });
         }
         Kind::Lib => {
             cx.archive(&archive, main_objs.clone());
-            targets.push(Target { name: name.clone(), output: archive.clone(), is_test: false, is_bin: false });
+            targets.push(Target {
+                name: name.clone(),
+                output: archive.clone(),
+                is_test: false,
+                is_bench: false,
+                is_bin: false,
+            });
         }
         Kind::HeaderOnly => {}
     }
@@ -325,22 +336,29 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         }
         let out = cx.mode_dir.join(format!("{pname}{EXE}"));
         cx.link(&out, inputs);
-        targets.push(Target { name: pname, output: out, is_test: false, is_bin: true });
+        targets.push(Target { name: pname, output: out, is_test: false, is_bench: false, is_bin: true });
     }
 
-    if opts.tests && !extras.library_only {
-        for entry in sorted_entries(&root.join(&m.paths.tests)).into_iter().filter(|e| e.is_dir()) {
+    // Tests and benchmarks: one program per folder, linked with the dev libraries.
+    for (wanted, folder, is_test) in [(opts.tests, m.paths.tests.as_str(), true), (opts.benches, "benches", false)] {
+        if !wanted || extras.library_only {
+            continue;
+        }
+        for entry in sorted_entries(&root.join(folder)).into_iter().filter(|e| e.is_dir()) {
             let tname = entry.file_name().unwrap().to_string_lossy().into_owned();
-            let files = sources(root, &Path::new(&m.paths.tests).join(&tname), None, lang)?;
+            let files = sources(root, &Path::new(folder).join(&tname), None, lang)?;
             if files.is_empty() {
                 continue;
             }
             let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object_as(f, true)).collect();
             inputs.extend(shared.iter().cloned());
-            let out = cx.mode_dir.join("tests").join(format!("{tname}{EXE}"));
+            let out = cx.mode_dir.join(folder).join(format!("{tname}{EXE}"));
             cx.link_as(&out, inputs, true);
-            targets.push(Target { name: tname, output: out, is_test: true, is_bin: true });
+            targets.push(Target { name: tname, output: out, is_test, is_bench: !is_test, is_bin: true });
         }
+    }
+    if opts.compile_only {
+        cx.steps.retain(|s| s.kind == StepKind::Compile);
     }
     Ok(Plan { steps: cx.steps, targets })
 }
@@ -416,7 +434,7 @@ mod tests {
     }
 
     fn opts(mode: Profile, tests: bool) -> Options {
-        Options { mode, standard: None, tests }
+        Options { mode, standard: None, tests, benches: false, compile_only: false }
     }
 
     fn count(p: &Plan, k: StepKind) -> usize {
@@ -569,7 +587,13 @@ mod tests {
     #[test]
     fn standard_override_wins() {
         let root = tree("std", &["src/main.cpp"]);
-        let o = Options { mode: Profile::Debug, standard: Some("c++20".into()), tests: false };
+        let o = Options {
+            mode: Profile::Debug,
+            standard: Some("c++20".into()),
+            tests: false,
+            benches: false,
+            compile_only: false,
+        };
         let p = plan(&manifest(Lang::Cpp, Kind::Bin), &root, &o).unwrap();
         assert!(p.steps[0].argv.contains(&"-std=c++20".to_string()));
     }
@@ -640,6 +664,28 @@ mod tests {
             system_flags: vec![format!("-D{}_X", name.to_uppercase())],
             dev: false,
         }
+    }
+
+    #[test]
+    fn benchmarks_are_planned_only_when_asked_for_and_are_not_tests() {
+        let root = tree("benches", &["src/main.c", "benches/b/main.c", "tests/t/main.c"]);
+        let m = manifest(Lang::C, Kind::Bin);
+        let plain = plan(&m, &root, &opts(Profile::Release, true)).unwrap();
+        assert!(plain.targets.iter().all(|t| !t.is_bench), "{:?}", plain.targets);
+        let with = plan(&m, &root, &Options { benches: true, ..opts(Profile::Release, false) }).unwrap();
+        let b = with.targets.iter().find(|t| t.is_bench).expect("a benchmark target");
+        assert!(b.name == "b" && !b.is_test && b.is_bin, "{b:?}");
+        assert!(b.output.to_string_lossy().replace('\\', "/").contains("release/benches/b"), "{:?}", b.output);
+        assert!(with.targets.iter().all(|t| !t.is_test), "tests stay out unless asked");
+    }
+
+    #[test]
+    fn compile_only_plans_no_archive_or_link_steps() {
+        let root = tree("checkonly", &["src/main.c", "src/a.c", "tests/t/main.c"]);
+        let m = manifest(Lang::C, Kind::Bin);
+        let p = plan(&m, &root, &Options { compile_only: true, ..opts(Profile::Debug, true) }).unwrap();
+        assert!(count(&p, StepKind::Compile) >= 3);
+        assert_eq!(count(&p, StepKind::Link) + count(&p, StepKind::Archive), 0);
     }
 
     #[test]
