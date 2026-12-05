@@ -311,6 +311,49 @@ impl Walk<'_> {
     }
 }
 
+/// What an editor or linter needs to see of the libraries without building
+/// them: their include folders (and flags of system libraries), from what the
+/// lock says and the cache already holds. Names not in the cache come back
+/// separately.
+pub fn cached_headers(cache: &Cache, m: &Manifest, lock: &Lock) -> (Vec<Built>, Vec<String>) {
+    fn walk(
+        cache: &Cache,
+        lock: &Lock,
+        d: &Dependency,
+        dev: bool,
+        depth: usize,
+        out: &mut Vec<Built>,
+        missing: &mut Vec<String>,
+    ) {
+        if depth > MAX_DEPTH || out.iter().any(|b| b.name == d.name) || missing.contains(&d.name) {
+            return;
+        }
+        if d.source == Source::System {
+            match crate::deps::system::find(&d.name, &crate::deps::system::SearchPaths::standard()) {
+                Ok(b) => out.push(Built { dev, ..b }),
+                Err(_) => missing.push(d.name.clone()),
+            }
+            return;
+        }
+        let dir = lock.get(&d.name).map(|l| cache.sources().join(&l.hash)).filter(|p| p.join(".complete").is_file());
+        let Some(Ok(p)) = dir.as_ref().map(|dir| prepare(d, dir)) else {
+            missing.push(d.name.clone());
+            return;
+        };
+        out.push(Built { name: d.name.clone(), include_dirs: p.include_dirs, dev, ..Built::default() });
+        for t in &p.own_deps {
+            walk(cache, lock, t, dev, depth + 1, out, missing);
+        }
+    }
+    let (mut out, mut missing) = (Vec::new(), Vec::new());
+    for (list, dev) in [(m.dependencies(), false), (m.dev_dependencies(), true)] {
+        for d in list.unwrap_or_default() {
+            walk(cache, lock, &d, dev, 0, &mut out, &mut missing);
+        }
+    }
+    (out, missing)
+}
+
 /// Builds a downloaded program (`m`, whose sources are in `dir`) in release
 /// mode against its already built libraries, in a folder keyed by the archive
 /// hash, the compiler and the libraries. Returns the plan that was built.

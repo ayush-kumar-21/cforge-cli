@@ -196,3 +196,21 @@ fn doctor_exits_1_on_a_problem_and_names_it() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert!(text(&out.stdout).contains("nosuchlib") && text(&out.stdout).contains("problem"), "{}", text(&out.stdout));
 }
+
+#[test]
+fn a_missing_format_or_lint_tool_prints_one_hint_and_exits_1() {
+    let base = scratch_dir("notool");
+    ok(&run(&base, &["init", "--lang", "c"]), "init");
+    for cmd in ["fmt", "lint"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_cforge"))
+            .arg(cmd)
+            .current_dir(&base)
+            .stdin(Stdio::null())
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{cmd}");
+        let e = text(&out.stderr);
+        assert!(e.contains("was not found") && e.contains("Install it"), "{cmd}: {e}");
+    }
+}
