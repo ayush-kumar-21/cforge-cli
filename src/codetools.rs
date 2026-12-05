@@ -49,14 +49,14 @@ fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     collect_source_files_in(root, paths).into_iter().map(|p| tool_arg_path(root, p)).collect()
 }
 
-/// A path as the tools get it: relative to the project, and never starting
-/// with `-` (the tools would read it as an option).
+/// A path as the tools get it: always `./`-prefixed when relative, so no file
+/// name can read as an option (`-x`) or a response file (`@x`).
 fn tool_arg_path(root: &Path, p: PathBuf) -> PathBuf {
     let rel = p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p);
-    if rel.to_string_lossy().starts_with('-') {
-        Path::new(".").join(rel)
-    } else {
+    if rel.is_absolute() {
         rel
+    } else {
+        Path::new(".").join(rel)
     }
 }
 
@@ -259,11 +259,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_name_starting_with_a_dash_is_never_passed_as_an_option() {
+    fn file_names_are_never_read_by_the_tools_as_options_or_response_files() {
         let root = Path::new(".");
-        assert_eq!(tool_arg_path(root, PathBuf::from("./-x.c")), PathBuf::from("./-x.c"));
-        assert_eq!(tool_arg_path(root, PathBuf::from("-x.c")), PathBuf::from("./-x.c"));
-        assert_eq!(tool_arg_path(root, PathBuf::from("./src/a.c")), PathBuf::from("src/a.c"));
+        for name in ["-x.c", "@list.c", "src/a.c", "./-x.c"] {
+            let got = tool_arg_path(root, PathBuf::from(name));
+            assert!(got.starts_with("."), "{name} -> {got:?}");
+            assert!(!got.to_string_lossy().starts_with(['-', '@']), "{got:?}");
+        }
+        assert_eq!(tool_arg_path(root, PathBuf::from("./src/a.c")), PathBuf::from("./src/a.c"));
     }
 
     #[test]
