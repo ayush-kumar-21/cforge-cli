@@ -1,11 +1,12 @@
-//! Runs a plan: compile steps in parallel, then archives, then links.
+//! Runs a plan: every step as soon as what it needs is built, in parallel.
 use super::plan::{self, Plan, Step, StepKind};
 use super::state::State;
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 #[derive(Debug)]
 pub struct Summary {
@@ -54,50 +55,97 @@ fn run_step(root: &Path, step: &Step, quiet: bool, print: &Mutex<()>) -> bool {
     out.status.success()
 }
 
+/// What the workers share: steps ready to run, how many of each step's
+/// inputs are still being made, and whether the build has failed.
+struct Queue {
+    /// Highest first: links and archives (they end a chain), then bigger sources.
+    ready: BinaryHeap<(u8, u64, Reverse<usize>)>,
+    waiting: Vec<usize>,
+    running: usize,
+    failed: bool,
+}
+
+/// Runs the plan as a graph: a step starts as soon as the steps that make its
+/// inputs are done, so a program links while other files still compile, and
+/// the check for whether a step is up to date runs on the workers too.
 pub fn run(root: &Path, plan: &Plan, state_file: &Path, jobs: usize, quiet: bool) -> Result<Summary, String> {
-    let state = Mutex::new(State::load(state_file, root));
+    let state = State::load(state_file, root);
     let print = Mutex::new(());
-    let failed = AtomicBool::new(false);
-    let (mut ran, mut skipped) = (0, 0);
-    for kind in [StepKind::Compile, StepKind::Archive, StepKind::Link] {
-        let mut todo: Vec<&Step> = Vec::new();
-        for step in plan.steps.iter().filter(|s| s.kind == kind) {
-            if state.lock().unwrap().is_fresh(step) {
-                skipped += 1;
-            } else {
-                todo.push(step);
-            }
-        }
-        let next = AtomicUsize::new(0);
-        let done = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..jobs.max(1).min(todo.len()) {
-                scope.spawn(|| loop {
-                    if failed.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Some(step) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
-                    if run_step(root, step, quiet, &print) {
-                        state.lock().unwrap().record(step);
-                        done.fetch_add(1, Ordering::SeqCst);
-                    } else {
-                        state.lock().unwrap().forget(step);
-                        failed.store(true, Ordering::SeqCst);
-                    }
-                });
-            }
-        });
-        ran += done.load(Ordering::SeqCst);
-        if failed.load(Ordering::SeqCst) {
-            break;
+    let steps = &plan.steps;
+    let makers: HashMap<&Path, usize> = steps.iter().enumerate().map(|(i, s)| (s.output.as_path(), i)).collect();
+    let mut waiting = vec![0usize; steps.len()];
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
+    for (i, step) in steps.iter().enumerate() {
+        let makes: HashSet<usize> =
+            step.inputs.iter().filter_map(|p| makers.get(p.as_path()).copied()).filter(|&j| j != i).collect();
+        waiting[i] = makes.len();
+        for j in makes {
+            users[j].push(i);
         }
     }
+    let priority = |i: usize| {
+        let step = &steps[i];
+        let size = step.inputs.first().and_then(|p| std::fs::metadata(root.join(p)).ok()).map_or(0, |m| m.len());
+        (u8::from(step.kind != StepKind::Compile), size, Reverse(i))
+    };
+    let ready = (0..steps.len()).filter(|&i| waiting[i] == 0).map(priority).collect();
+    let queue = Mutex::new(Queue { ready, waiting, running: 0, failed: false });
+    let wake = Condvar::new();
+    let (ran, skipped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1).min(steps.len()) {
+            scope.spawn(|| loop {
+                let idx = {
+                    let mut q = queue.lock().unwrap();
+                    loop {
+                        if q.failed {
+                            return;
+                        }
+                        if let Some((_, _, Reverse(i))) = q.ready.pop() {
+                            q.running += 1;
+                            break i;
+                        }
+                        if q.running == 0 {
+                            return; // nothing left that could become ready
+                        }
+                        q = wake.wait(q).unwrap();
+                    }
+                };
+                let step = &steps[idx];
+                let ok = if state.is_fresh(step) {
+                    skipped.fetch_add(1, Ordering::SeqCst);
+                    true
+                } else if run_step(root, step, quiet, &print) {
+                    state.record(step);
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    true
+                } else {
+                    state.forget(step);
+                    false
+                };
+                let mut q = queue.lock().unwrap();
+                q.running -= 1;
+                if ok {
+                    for &u in &users[idx] {
+                        q.waiting[u] -= 1;
+                        if q.waiting[u] == 0 {
+                            q.ready.push(priority(u));
+                        }
+                    }
+                } else {
+                    q.failed = true;
+                }
+                wake.notify_all();
+            });
+        }
+    });
+    let failed = queue.lock().unwrap().failed;
     // Saved even after a failure, so finished steps are not redone.
-    state.lock().unwrap().save(state_file)?;
-    if failed.load(Ordering::SeqCst) {
+    state.save(state_file)?;
+    if failed {
         return Err("build failed".to_string());
     }
-    Ok(Summary { ran, skipped })
+    Ok(Summary { ran: ran.load(Ordering::SeqCst), skipped: skipped.load(Ordering::SeqCst) })
 }
 
 /// Deletes object and header-list files no step in the plan produces
@@ -279,8 +327,13 @@ mod tests {
 
     #[test]
     fn compile_error_fails_and_retry_reruns_only_that_file() {
-        let Some(root) = project("err", &[("src/a_good.c", MAIN), ("src/b_bad.c", "int broken(void) { return ; ;;\n")])
-        else {
+        let Some(root) = project(
+            "err",
+            &[
+                ("src/a_good.c", "int main(void) { return 0; } /* the larger file builds first */\n"),
+                ("src/b_bad.c", "int broken(void) { return ; ;;\n"),
+            ],
+        ) else {
             return;
         };
         assert!(build(&root, &opts(), Some(1)).is_err());
