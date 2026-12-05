@@ -183,3 +183,16 @@ fn install_from_source_needs_a_hash_or_a_pinned_tag_and_https() {
         );
     }
 }
+
+#[test]
+fn doctor_exits_1_on_a_problem_and_names_it() {
+    let base = scratch_dir("doctor");
+    ok(&run(&base, &["init", "--lang", "c"]), "init");
+    let toml = std::fs::read_to_string(base.join("cforge.toml"))
+        .unwrap()
+        .replace("[dependencies]", "[dependencies]\nnosuchlib = { system = true }");
+    std::fs::write(base.join("cforge.toml"), toml).unwrap();
+    let out = run(&base, &["doctor"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("nosuchlib") && text(&out.stdout).contains("problem"), "{}", text(&out.stdout));
+}
