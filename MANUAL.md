@@ -55,8 +55,9 @@ myapp/
   cforge.toml        the manifest
   cforge.lock        the lock file (generated)
   src/               sources; src/bin/ holds extra programs
-  include/           public headers, included as "name/file.h"
+  include/           public headers, included as "name/file.hpp" (or .h in C)
   tests/<name>/      one test program per folder
+  benches/<name>/    one benchmark program per folder (run by `cforge bench`)
   build/<mode>/      output: debug, release or relwithdebinfo
 ```
 
@@ -269,6 +270,30 @@ its folder name.
 `--all` removes the whole build folder. It only deletes folders cforge made, and
 refuses a build folder that is a link leaving the project.
 
+**`cforge check`** compiles every source (programs, libraries, tests and benchmarks)
+without archiving or linking, so errors show up sooner than with `build`. Libraries
+are still built in full (cached); only your own project skips linking.
+
+**`cforge bench [filter]`** builds `benches/<name>/` programs (release unless
+`--profile` says otherwise) and runs each from the project root; a non-zero exit
+fails it. `build` and `test` never build benchmarks.
+
+**`cforge watch [build|check|test|bench|lint]`** runs that command (default `build`)
+once and again each time a file in `src/`, `include/`, `tests/`, `benches/` or
+`cforge.toml` changes. Global flags such as `--release` are passed on.
+
+**`cforge doc`** runs Doxygen over `include/` and `src/` and writes
+`build/doc/html/index.html`. Doxygen must be installed; cforge does not install it.
+
+**`cforge outdated`** lists tag-pinned git libraries that have a newer release
+(`git ls-remote --tags`; needs git and the network, https only). It changes nothing:
+run `cforge add` again to take one. Pre-release tags (rc, beta, ...) are never suggested.
+
+**`cforge publish [--tag <tag>] [--public]`** runs `package`, then creates a GitHub
+release `<tag>` (default `v<version>`) with the archive and its `.sha256` through the
+GitHub CLI, so cforge never sees a token. The release is a draft unless you pass
+`--public`. `--dry-run` prints the `gh` command and uploads nothing.
+
 **`cforge compdb`** writes `compile_commands.json` (library headers included
 once the libraries are in the cache; run `cforge sync` first).
 
@@ -370,11 +395,22 @@ in `cforge.toml`.
 |---|---|---|
 | `console-app` | bin | A command-line app with a small command dispatcher |
 | `library` | lib | A static library with a public header in `include/<name>/` |
-| `header-only-library` | header-only | A header-only library and an example in `src/bin/<name>_example/` |
-| `tested-app` | bin | An app and a test program in `tests/<name>_test/` |
+| `header-only-library` | header-only | A header-only library and an example in `src/bin/<id>_example/` |
+| `tested-app` | bin | An app and a test program in `tests/<id>_test/` |
 | `network-service` | bin | A minimal TCP echo server (`run <name> -- 8080`) |
 
-All build without warnings and need no libraries.  `--lib-type static` is accepted;
+All build without warnings and need no libraries.
+
+**Naming.** The project name is kept as you type it (`my-app` is fine: letters, digits,
+`_`, `-` and `.`), in `cforge.toml`, the program and `cforge run my-app`. Everything
+generated inside is snake_case: `<id>` is the name in lower snake_case (`my-app` and
+`MyApp` both give `my_app`; a leading digit gets a `p`). Folders and files use it
+(`src/my_app/`, `include/my_app/my_app.hpp`, `tests/my_app_test/`), and so does the code:
+C++ templates put their API in `namespace my_app` and use `.hpp` headers; C templates
+prefix functions with `my_app_` and use `.h`. `cforge generate <name>` makes
+`src/<id>.c` or `.cpp` the same way.
+
+`--lib-type static` is accepted;
 `shared` is not supported yet.
 
 ---

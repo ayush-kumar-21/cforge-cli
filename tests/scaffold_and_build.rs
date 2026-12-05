@@ -64,26 +64,26 @@ fn write(path: &Path, content: &str) {
 
 fn scaffold_and_build(lang: &str, template: &str) {
     let base = scratch_dir(&format!("{lang}_{template}"));
-    assert_ok(&run(&base, &["new", "proj", "--lang", lang, "--template", template]), "'cforge new'");
-    let project = base.join("proj");
+    assert_ok(&run(&base, &["new", "my-proj", "--lang", lang, "--template", template]), "'cforge new'");
+    let project = base.join("my-proj");
     build_without_warnings(&project, &format!("'cforge build' for {lang}/{template}"));
 
     match template {
         "tested-app" => {
-            assert!(project.join("tests/proj_test").is_dir(), "tests should live under tests/");
+            assert!(project.join("tests/my_proj_test").is_dir(), "tests should live under tests/");
             let out = run(&project, &["test"]);
             assert_ok(&out, "'cforge test'");
-            assert!(text(&out.stdout).contains("PASS proj_test"), "{}", text(&out.stdout));
+            assert!(text(&out.stdout).contains("PASS my_proj_test"), "{}", text(&out.stdout));
             // Release builds keep assert() alive in the generated tests.
             assert_ok(&run(&project, &["test", "--release"]), "'cforge test --release'");
         }
         "console-app" => {
-            let out = run(&project, &["run", "proj", "--", "version"]);
-            assert_ok(&out, "'cforge run proj -- version'");
+            let out = run(&project, &["run", "my-proj", "--", "version"]);
+            assert_ok(&out, "'cforge run my-proj -- version'");
             assert!(text(&out.stdout).contains("0.1.0"), "{}", text(&out.stdout));
         }
-        "header-only-library" => assert_ok(&run(&project, &["run", "proj_example"]), "running the example"),
-        "library" => assert!(project.join("build/debug/libproj.a").is_file(), "the static library"),
+        "header-only-library" => assert_ok(&run(&project, &["run", "my_proj_example"]), "running the example"),
+        "library" => assert!(project.join("build/debug/libmy-proj.a").is_file(), "the static library"),
         _ => {}
     }
     let _ = std::fs::remove_dir_all(&base);

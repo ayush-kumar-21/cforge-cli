@@ -374,8 +374,8 @@ fn die(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Shared by `new` and the `new-<lang>-app` shortcuts.
-fn new_command(args: &[String], fixed_lang: Option<Lang>) {
+/// `cforge new <name> [--lang] [--template] [--lib-type] [--git]`.
+fn new_command(args: &[String]) {
     let git = args.iter().any(|a| a == "--git");
     let args: Vec<String> = args.iter().filter(|a| *a != "--git").cloned().collect();
     let (lang, remaining) = split_value_flag(&args, "--lang");
@@ -387,7 +387,7 @@ fn new_command(args: &[String], fixed_lang: Option<Lang>) {
     }
     let name = remaining.first().map(|s| s.as_str()).unwrap_or("");
 
-    let lang = fixed_lang.or_else(|| lang.as_deref().map(project::parse_lang));
+    let lang = lang.as_deref().map(project::parse_lang);
     // The language is asked for only when it wasn't given; the template
     // whenever --template wasn't. Both prompts return nothing without a
     // terminal (a script, CI, --quiet, --dry-run) or on cancel.
@@ -444,7 +444,7 @@ fn main() {
     let args = &rest[1..];
 
     match cmd {
-        "new" => new_command(args, None),
+        "new" => new_command(args),
         "new-objc-app" | "new-objcpp-app" | "new-rust-app" => {
             unavailable(cmd, "not supported in this version (cforge builds C and C++ for now)")
         }

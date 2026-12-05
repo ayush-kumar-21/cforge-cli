@@ -118,6 +118,31 @@ pub fn prompt_template() -> Option<String> {
     (idx > 0).then(|| TEMPLATES[idx - 1].to_string())
 }
 
+/// The project's name as a code identifier: lower snake_case, safe as a C or
+/// C++ identifier, a namespace and a folder name (`My-App` and `MyApp` -> `my_app`,
+/// `2d-engine` -> `p2d_engine`). Folders, files and symbols in scaffolded
+/// code use it; the project's own name stays as typed.
+pub fn ident(name: &str) -> String {
+    let mut id = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            id.push('_'); // MyApp -> my_app
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        id.push(if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' });
+    }
+    while id.contains("__") {
+        id = id.replace("__", "_");
+    }
+    let id = id.trim_matches('_').to_string();
+    match id.chars().next() {
+        None => "project".to_string(),
+        Some(c) if c.is_ascii_digit() => format!("p{id}"),
+        _ => id,
+    }
+}
+
 /// Writes the template's source files into the project in the current folder.
 pub fn scaffold(template: &str, project_name: &str, lang: Lang) {
     let mut m = crate::manifest::load(Path::new(".")).unwrap_or_else(|e| {
@@ -133,9 +158,10 @@ pub fn scaffold(template: &str, project_name: &str, lang: Lang) {
         });
     }
     let paths = m.paths;
+    let id = ident(project_name);
     match lang {
-        Lang::C => c::scaffold(&paths, template, project_name),
-        Lang::Cpp => cpp::scaffold(&paths, template, project_name),
+        Lang::C => c::scaffold(&paths, template, &id, project_name),
+        Lang::Cpp => cpp::scaffold(&paths, template, &id, project_name),
     }
 }
 
@@ -147,5 +173,17 @@ mod tests {
     fn network_service_links_winsock_on_windows() {
         assert_eq!(windows_libs_for("network-service"), ["ws2_32"]);
         assert!(windows_libs_for("console-app").is_empty());
+    }
+
+    #[test]
+    fn identifiers_are_lower_snake_case_and_never_start_with_a_digit() {
+        assert_eq!(ident("my-app"), "my_app");
+        assert_eq!(ident("MyApp"), "my_app");
+        assert_eq!(ident("HTTPServer"), "httpserver");
+        assert_eq!(ident("My.App--v2"), "my_app_v2");
+        assert_eq!(ident("2d-engine"), "p2d_engine");
+        assert_eq!(ident("__x__"), "x");
+        assert_eq!(ident("---"), "project");
+        assert_eq!(ident("already_ok"), "already_ok");
     }
 }

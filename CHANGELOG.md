@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### New commands
+- `cforge check` (compile without linking), `cforge bench` (programs in `benches/`),
+  `cforge watch` (re-run build/check/test/bench/lint on changes), `cforge doc`
+  (Doxygen), `cforge outdated` (newer tags for git libraries) and `cforge publish`
+  (package, then a GitHub release through `gh`; a draft unless `--public`).
+
+### Naming in generated projects
+- The project name is kept as typed (`my-app`); folders, files and code symbols
+  inside use lower snake_case (`my_app`). C++ templates use `.hpp` headers and a
+  namespace instead of prefixed functions. `cforge generate` names files the same
+  way and can no longer write outside `src/`.
+
 ### Removed
 - The old command names `new-c-app`, `new-cpp-app` and `format`, and the old template names `cli`, `lib`, `header-lib`, `test` and `server`. Use `new --lang`, `fmt`, and `console-app`, `library`, `header-only-library`, `tested-app`, `network-service`.
 
