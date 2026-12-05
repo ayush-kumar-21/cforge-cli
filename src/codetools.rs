@@ -311,6 +311,7 @@ mod tests {
             crate::engine::plan::plan_ext(&m, &d, &opts, &crate::engine::plan::Extras { deps, ..Default::default() })
                 .unwrap();
         let json = compile_commands_json(&d, &plan);
+        let json = json.replace("\\\\", "/");
         assert!(json.contains("-isystem ") && json.contains("/include -MMD"), "{json}");
         // not in the cache: reported, not an error
         let other = crate::deps::Cache::at(&d.join("empty"));

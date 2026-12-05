@@ -234,6 +234,7 @@ mod tests {
         std::fs::write(dir.join(format!("{name}.pc")), body).unwrap();
     }
 
+    #[cfg(unix)] // pkg-config paths are unix paths
     #[test]
     fn reads_cflags_and_libs_and_substitutes_variables() {
         let d = temp("pc");
@@ -246,6 +247,7 @@ mod tests {
         assert!(b.archives.is_empty());
     }
 
+    #[cfg(unix)] // pkg-config paths are unix paths
     #[test]
     fn a_pc_file_cannot_smuggle_linker_input_relative_folders_or_hardening_macros() {
         let d = temp("hostile");
@@ -261,6 +263,7 @@ mod tests {
         assert_eq!(b.libs, ["stdc++", "gtk-3", "foo.2"]);
     }
 
+    #[cfg(unix)] // pkg-config paths are unix paths
     #[test]
     fn the_standard_include_folder_is_not_added() {
         let d = temp("stdinc");
@@ -269,6 +272,7 @@ mod tests {
         assert_eq!(b.include_dirs, vec![PathBuf::from("/opt/x/include")]);
     }
 
+    #[cfg(unix)] // pkg-config paths are unix paths
     #[test]
     fn follows_requires_one_level_and_ignores_version_constraints() {
         let d = temp("req");

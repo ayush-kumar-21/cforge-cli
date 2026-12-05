@@ -649,8 +649,11 @@ mod tests {
         dev.dev = true;
         let extras = Extras { deps: vec![dev, built("zlib")], ..Extras::default() };
         let p = plan_ext(&manifest(Lang::C, Kind::Bin), &root, &opts(Profile::Debug, true), &extras).unwrap();
-        let step =
-            |out: &str| p.steps.iter().find(|s| s.output.to_string_lossy().ends_with(out)).unwrap().argv.join(" ");
+        let step = |out: &str| {
+            let slashed = |s: String| s.replace('\\', "/");
+            let s = p.steps.iter().find(|s| slashed(s.output.to_string_lossy().into_owned()).ends_with(out));
+            slashed(s.unwrap().argv.join(" "))
+        };
         for (out, has_dev) in [("src/main.c.o", false), ("tests/t/main.c.o", true)] {
             let line = step(out);
             assert_eq!(line.contains("/cache/dlib/include"), has_dev, "{line}");
