@@ -57,13 +57,7 @@ fn publish_refuses_a_hostile_tag_and_an_unknown_option() {
 #[ignore = "scaffolds a project"]
 fn doc_without_doxygen_fails_with_install_advice() {
     let p = project("doc");
-    let out = Command::new(bin())
-        .arg("doc")
-        .current_dir(&p)
-        .env("PATH", "")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = Command::new(bin()).arg("doc").current_dir(&p).env("PATH", "").stdin(Stdio::null()).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("doxygen was not found"));
 }
