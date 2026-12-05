@@ -61,12 +61,13 @@ fn tool_arg_path(root: &Path, p: PathBuf) -> PathBuf {
 }
 
 /// One line saying how to get a missing tool; nothing is installed for you.
-fn need_tool(tool: &str) {
+pub(crate) fn need_tool(tool: &str) {
     if command_exists(tool) {
         return;
     }
     let how = match platform::os() {
-        platform::Os::Macos => format!("brew install {}", if tool == "clang-format" { "clang-format" } else { "llvm" }),
+        platform::Os::Macos => format!("brew install {}", if tool == "clang-tidy" { "llvm" } else { tool }),
+        platform::Os::Windows if tool == "doxygen" => "winget install DimitriVanHeesch.Doxygen".to_string(),
         platform::Os::Windows => "winget install LLVM.LLVM".to_string(),
         _ => format!("apt install {tool}  (or your distribution's package for it)"),
     };

@@ -3,6 +3,7 @@ mod codetools;
 mod color;
 mod depcmd;
 mod deps;
+mod docs;
 mod doctor;
 mod engine;
 mod flags;
@@ -82,6 +83,7 @@ pub fn usage() -> ! {
     );
     row("lint", "[path...]", "Run clang-tidy over source files");
     row("compdb", "", "Write compile_commands.json for editors and tools");
+    row("doc", "", "Write HTML documentation to build/doc with Doxygen (must be installed)");
     println!();
     println!("TOOL MANAGEMENT");
     row("self-update", "", "Rebuild/reinstall cforge from its source or latest release");
@@ -256,6 +258,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) => Some("Usage: cforge fmt [--check] [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests). With --check nothing is changed and the exit code is 1 if any file would change."),
         ("lint", _) => Some("Usage: cforge lint [path...]\n\nRuns clang-tidy over the given paths (default: src, include, tests)."),
+        ("doc", _) => Some("Usage: cforge doc\n\nRuns Doxygen over include/ and src/ and writes build/doc/html/index.html. Doxygen must be installed; cforge does not install it."),
         ("compdb", _) => Some("Usage: cforge compdb\n\nWrites compile_commands.json at the project root."),
         _ => None,
     };
@@ -527,6 +530,11 @@ fn main() {
         "fmt" => codetools::format(args),
         "lint" => codetools::lint(args),
         "compdb" => codetools::compdb(),
+        "doc" => {
+            if let Err(e) = docs::cmd() {
+                die(&e);
+            }
+        }
         "self-update" => selfmgmt::update_self(),
         "self-uninstall" => selfmgmt::uninstall_self(),
         other => usage_error(&format!("unknown command '{other}' (see --help)")),
