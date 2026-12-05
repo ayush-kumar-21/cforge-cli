@@ -84,7 +84,8 @@ fn write_atomic(path: &Path, data: &[u8], exec: bool) -> Result<(), String> {
 /// A folder on the way down from `prefix` to `dest` that is a link: writing
 /// through it could leave the prefix.
 fn linked_component(prefix: &Path, dest: &Path) -> Option<PathBuf> {
-    let rel = dest.strip_prefix(prefix).ok()?;
+    // Not under the prefix at all counts as unsafe too.
+    let Ok(rel) = dest.strip_prefix(prefix) else { return Some(dest.to_path_buf()) };
     let mut cur = prefix.to_path_buf();
     for c in rel.components() {
         cur.push(c);
@@ -93,6 +94,15 @@ fn linked_component(prefix: &Path, dest: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// A receipt path is plain `/`-separated names: no `..`, `.`, empty parts,
+/// back-slashes, drive letters or absolute paths, whatever the platform.
+fn safe_receipt_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.contains(['\\', ':', '\0'])
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+        && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// Where a shipped file goes under the prefix.
@@ -114,6 +124,9 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
     let mut plan = Vec::new();
     for (disk, rel, exec) in &s.files {
         let to = destination(&s.name, rel);
+        if !safe_receipt_path(&to) {
+            return Err(format!("{to:?} is not a plain relative path; refusing to install it"));
+        }
         let dest = prefix.join(&to);
         if let Some(link) = linked_component(&prefix, &dest) {
             return Err(format!("{} is a link; refusing to install through it", link.display()));
@@ -130,6 +143,13 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
     let mut created: Vec<PathBuf> = Vec::new();
     for (disk, to, dest, exec) in plan {
         let step = (|| {
+            // Checked again right before writing: the checks above ran earlier.
+            if let Some(link) = linked_component(&prefix, &dest) {
+                return Err(format!("{} is a link; refusing to install through it", link.display()));
+            }
+            if std::fs::symlink_metadata(&dest).is_ok() && !owned.contains(&to) && !force {
+                return Err(format!("{} appeared since the check; not replacing it", dest.display()));
+            }
             let data = std::fs::read(disk).map_err(|e| format!("{}: {e}", disk.display()))?;
             if let Some(dir) = dest.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -172,7 +192,7 @@ pub fn uninstall(prefix: &Path, name: &str) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     for f in &r.files {
         let path = prefix.join(&f.path);
-        if f.path.split('/').any(|c| c == ".." || c.is_empty()) || linked_component(&prefix, &path).is_some() {
+        if !safe_receipt_path(&f.path) || linked_component(&prefix, &path).is_some() {
             warnings.push(format!("left {} alone: the receipt names an unsafe path", f.path));
             continue;
         }
@@ -536,6 +556,25 @@ mod tests {
         let w = uninstall(&prefix, "demo").unwrap();
         assert!(w.iter().any(|m| m.contains("unsafe")), "{w:?}");
         assert!(victim.exists());
+    }
+
+    #[test]
+    fn install_refuses_a_shipped_name_that_is_not_a_plain_path() {
+        let d = temp("oddname");
+        let s = shipped(&d, &[("bin/a\\..\\b", "x", false)]);
+        let e = install_files(&d.join("prefix"), &s, false).map(|_| ()).unwrap_err();
+        assert!(e.contains("plain relative path"), "{e}");
+    }
+
+    #[test]
+    fn receipt_paths_with_odd_separators_or_drive_letters_are_unsafe() {
+        for bad in ["..\\x", "a\\b", "C:/x", "/abs", "a//b", "./x", "a/../b", "", "a\0b", "x:y"] {
+            assert!(!safe_receipt_path(bad), "{bad:?}");
+        }
+        for good in ["bin/demo", "share/doc/demo/LICENSE", "include/a.b/c.h"] {
+            assert!(safe_receipt_path(good), "{good:?}");
+        }
+        assert!(linked_component(Path::new("/p"), Path::new("/elsewhere/x")).is_some(), "outside the prefix is unsafe");
     }
 
     #[test]
