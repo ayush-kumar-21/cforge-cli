@@ -17,7 +17,7 @@ integration tests, since those build real projects.
 
 ## Before you open a pull request
 
-Run what CI runs. All six must pass:
+Run what CI runs. All seven must pass:
 
 ```sh
 cargo fmt --check
@@ -25,6 +25,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo test --locked --test scaffold_and_build -- --ignored --test-threads=1
 cargo test --locked --test libraries -- --ignored --test-threads=1
+cargo test --locked --test packaging -- --ignored --test-threads=1
 shellcheck -s sh --severity=warning install.sh && shellcheck --severity=warning uninstall.sh
 ```
 
@@ -71,6 +72,8 @@ certain way, write it down — that context is the expensive part.
 | `src/selfmgmt.rs` | `self-update` / `self-uninstall`, checksum verification |
 | `src/depcmd.rs` | `add`, `remove`, `lock`, `sync`, `update`, `tree` |
 | `src/deps/` | Libraries: `fetch.rs` (guarded download), `archive.rs` (safe extraction), `build.rs` (build and cache), `system.rs` (system libraries), `mod.rs` (cache and lock) |
+| `src/package.rs`, `src/install.rs` | `package`; `install`, receipts, `uninstall`, install from source |
+| `src/doctor.rs` | `doctor` checks (`checks()` is unit tested with an injectable `Env`) |
 | `src/sha256.rs` | SHA-256 for release verification and build state (NIST vectors in-file) |
 | `tests/` | Integration tests that scaffold and build real projects |
 

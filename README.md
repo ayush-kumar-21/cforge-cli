@@ -47,8 +47,8 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** `install` and `package`. cforge says so if you run them. They
-are the next stage of the rewrite.
+**Not here yet:** shared libraries, cross-compiling, and system installers
+(`.deb`, `.rpm`, `.msi`).
 
 ---
 
@@ -312,6 +312,27 @@ also forbids the network (for CI).
   overrides it. It is safe to delete.
 - **Not supported:** libraries that generate headers or configure themselves at
   build time (autoconf/CMake `config.h`), and `**` globs. Vendor those instead.
+
+## Package and install
+
+```sh
+cforge package                 # build/package/<name>-<version>-<os>-<arch>.tar.gz (+ .sha256; .zip on Windows)
+cforge install                 # this project's programs, library and headers under ~/.local
+cforge install --prefix /opt/tools --force
+cforge install --git https://github.com/o/tool --tag v1.2.0     # build and install a program
+cforge install --url https://example.org/tool-1.2.tar.gz --sha256 <hex> --bin tool
+cforge uninstall tool          # removes exactly what install put there
+cforge doctor                  # compiler, archiver, cache, lock, libraries, PATH
+```
+
+`package` builds in release mode and archives the programs (`bin/`), the static
+library (`lib/`), public headers (`include/`), and the LICENSE and README. The
+same inputs give the same bytes. `install` writes under a prefix (default
+`~/.local`, on Windows `%LOCALAPPDATA%\Programs\cforge`) and records every file
+and its hash in a receipt; it never replaces a file it did not install (unless
+`--force`), and `uninstall` leaves files you changed since. Installing from a
+source follows the same rules as `cforge add` (https, a tag or commit, a
+SHA-256 for archives) and never runs anything the project ships.
 
 ## Platform notes
 

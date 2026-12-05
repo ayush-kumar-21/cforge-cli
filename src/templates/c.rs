@@ -140,10 +140,9 @@ fn scaffold_header_lib(cfg: &Paths, project_name: &str) {
 }
 
 /// A tiny app plus a hand-rolled, dependency-free test executable
-/// (C/<name>_test/) that cmake.rs's `add_lang_apps` auto-registers with
-/// CTest (any app directory named `*_test`). The logic under test lives in
+/// (tests/<name>_test/), run by `cforge test`. The logic under test lives in
 /// a `static inline` header so both the app and the test executable can
-/// use it without a library target/target_link_libraries in between.
+/// use it without a separate library.
 fn scaffold_test(cfg: &Paths, project_name: &str) {
     let header_dir = &public_header_dir(cfg, project_name);
     let calc_header = format!(

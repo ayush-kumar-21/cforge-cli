@@ -169,7 +169,7 @@ pub fn create_dir_all(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// Runs a command and returns its trimmed stdout on success. Ignores
-/// dry-run (callers use this to *query* state, e.g. `cmake --version`,
+/// dry-run (callers use this to *query* state, e.g. `cc --version`,
 /// never to mutate it), and does not print anything itself.
 pub fn run_capture(cmd: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(cmd).args(args).output().ok()?;
@@ -202,7 +202,7 @@ pub fn resolve_real_gnu_compiler(name: &str) -> Option<String> {
 }
 
 /// A distinct C/C++ toolchain found on this machine. `c`/`cxx` are the
-/// actual binary names cmake should be pointed at (not families), so they
+/// actual binary names the build runs (not families), so they
 /// pass through `toolchain::resolve_binary` unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetectedCompiler {
@@ -401,10 +401,8 @@ pub fn ensure_pkg_manager() -> PkgManager {
 
 /// Installs a package by generic name/id. Windows winget package ids don't
 /// match Unix package names 1:1; callers on Windows should pass a winget
-/// package id (see `ensure_compiler`/`ensure_cmake` for the ones cforge
-/// itself needs). For arbitrary user libraries (`cforge add <lib>`) on
-/// Windows, see vcpkg handling in `add_library` instead — winget is for
-/// tools, not per-project C/C++ dependencies.
+/// package id (see `ensure_compiler` for the ones cforge itself needs).
+/// Project libraries are not installed this way: see `cforge add`.
 pub fn install_pkg(pkg: &str) {
     if !install_pkg_ok(pkg) {
         eprintln!("Error: failed to install package `{pkg}`");

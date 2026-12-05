@@ -381,7 +381,7 @@ pub fn uninstall_self() {
 
     remove_path_entries();
 
-    println!("cforge uninstalled. Your projects and their CMakeLists.txt files are untouched.");
+    println!("cforge uninstalled. Your projects are untouched.");
 }
 
 #[cfg(test)]

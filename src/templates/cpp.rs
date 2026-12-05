@@ -114,7 +114,7 @@ fn scaffold_lib(cfg: &Paths, project_name: &str) {
 }
 
 /// Header-only library: everything lives in one public header (`inline`
-/// functions, so no separate translation unit or CMake target at all) plus
+/// functions, so no separate translation unit at all) plus
 /// a small example app under CPP/<name>_example/ that includes and uses it.
 fn scaffold_header_lib(cfg: &Paths, project_name: &str) {
     let header_dir = &public_header_dir(cfg, project_name);
@@ -147,10 +147,9 @@ fn scaffold_header_lib(cfg: &Paths, project_name: &str) {
 }
 
 /// A tiny app plus a hand-rolled, dependency-free test executable
-/// (CPP/<name>_test/) that cmake.rs's `add_lang_apps` auto-registers with
-/// CTest (any app directory named `*_test`). The logic under test lives in
+/// (tests/<name>_test/), run by `cforge test`. The logic under test lives in
 /// an `inline` header so both the app and the test executable can use it
-/// without a library target/target_link_libraries in between.
+/// without a separate library.
 fn scaffold_test(cfg: &Paths, project_name: &str) {
     let header_dir = &public_header_dir(cfg, project_name);
     let calc_header = format!(

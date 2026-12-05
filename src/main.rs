@@ -442,7 +442,7 @@ fn main() {
                 die(&e);
             }
         }
-        "bindings" => unavailable(cmd, "not available yet in this version (it is coming back without CMake)"),
+        "bindings" => unavailable(cmd, "not available in this version"),
         "list" | "search" | "deps" => unavailable(
             cmd,
             "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",

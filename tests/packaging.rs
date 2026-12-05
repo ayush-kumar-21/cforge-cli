@@ -214,3 +214,35 @@ fn a_missing_format_or_lint_tool_prints_one_hint_and_exits_1() {
         assert!(e.contains("was not found") && e.contains("Install it"), "{cmd}: {e}");
     }
 }
+
+/// CMake is only named where cforge deals with projects made for it: `migrate`
+/// and the hint in `build.rs` that points such a project at `cforge migrate`.
+#[test]
+fn no_cmake_wording_outside_migrate() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut hits = Vec::new();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "migrate.rs" {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+            let allowed = name == "build.rs" && line.contains("CMakeLists.txt").then_some(()).is_some();
+            if line.to_lowercase().contains("cmake") && !allowed {
+                hits.push(format!("{name}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "stray CMake wording:\n{}", hits.join("\n"));
+}

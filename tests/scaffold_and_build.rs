@@ -275,7 +275,7 @@ fn commands_for_later_stages_say_so_instead_of_failing_oddly() {
     let base = scratch_dir("later");
     let out = run(&base, &["bindings", "x"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("not available yet"), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("not available"), "{}", text(&out.stderr));
     let out = run(&base, &["new-objc-app", "x"]);
     assert!(text(&out.stderr).contains("not supported"), "{}", text(&out.stderr));
 }
