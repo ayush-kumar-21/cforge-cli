@@ -18,6 +18,7 @@ mod sha256;
 mod templates;
 mod toolchain;
 mod version;
+mod watch;
 
 use manifest::{Kind, Lang};
 use platform::os;
@@ -39,6 +40,7 @@ pub fn usage() -> ! {
     row("test", "[filter]", "Build and run the programs in tests/");
     row("check", "", "Compile every source without linking, to find errors fast");
     row("bench", "[filter]", "Build (release) and run the programs in benches/");
+    row("watch", "[build|check|test|bench|lint]", "Run that command again whenever a source file changes");
     row("clean", "[--all]", "Remove this mode's build output (--all removes every mode)");
     println!();
     println!("LIBRARIES");
@@ -174,6 +176,11 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
             "Usage: cforge run <target> [-- <args>...]\n\n\
              Builds, then runs a program. Arguments after -- are forwarded to it; its\n\
              exit code becomes cforge's exit code. A test program is run by its folder name.",
+        ),
+        ("watch", _) => Some(
+            "Usage: cforge watch [build|check|test|bench|lint]\n\n\
+             Runs the command (default: build) once, then again each time a file in src/, include/, tests/ or\n\
+             benches/ or cforge.toml changes. Global flags such as --release are passed on. Ctrl+C stops it.",
         ),
         ("check", _) => Some(
             "Usage: cforge check\n\n\
@@ -443,6 +450,12 @@ fn main() {
         }
         "test" => build::test_cmd(args.first().map(|s| s.as_str())),
         "check" => build::check_cmd(),
+        "watch" => {
+            let typed: Vec<String> = std::env::args().skip(1).collect();
+            if let Err(e) = watch::cmd(&typed) {
+                die(&e);
+            }
+        }
         "bench" => build::bench_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
         "package" => {
