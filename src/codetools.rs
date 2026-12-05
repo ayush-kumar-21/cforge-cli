@@ -46,10 +46,18 @@ fn collect_source_files_in(root: &Path, paths: &[String]) -> Vec<PathBuf> {
 
 fn collect_source_files(paths: &[String]) -> Vec<PathBuf> {
     let root = Path::new(".");
-    collect_source_files_in(root, paths)
-        .into_iter()
-        .map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p))
-        .collect()
+    collect_source_files_in(root, paths).into_iter().map(|p| tool_arg_path(root, p)).collect()
+}
+
+/// A path as the tools get it: relative to the project, and never starting
+/// with `-` (the tools would read it as an option).
+fn tool_arg_path(root: &Path, p: PathBuf) -> PathBuf {
+    let rel = p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p);
+    if rel.to_string_lossy().starts_with('-') {
+        Path::new(".").join(rel)
+    } else {
+        rel
+    }
 }
 
 /// One line saying how to get a missing tool; nothing is installed for you.
@@ -248,6 +256,14 @@ mod tests {
         assert_eq!(names, ["include/h.h", "src/a.c", "tests/t/main.c"]);
         let explicit = collect_source_files_in(&d, &["src/build".to_string()]);
         assert_eq!(explicit.len(), 1, "an explicit path is honoured");
+    }
+
+    #[test]
+    fn a_file_name_starting_with_a_dash_is_never_passed_as_an_option() {
+        let root = Path::new(".");
+        assert_eq!(tool_arg_path(root, PathBuf::from("./-x.c")), PathBuf::from("./-x.c"));
+        assert_eq!(tool_arg_path(root, PathBuf::from("-x.c")), PathBuf::from("./-x.c"));
+        assert_eq!(tool_arg_path(root, PathBuf::from("./src/a.c")), PathBuf::from("src/a.c"));
     }
 
     #[test]
