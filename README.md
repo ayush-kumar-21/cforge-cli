@@ -25,6 +25,8 @@ cforge run myapp
 - [Everyday commands](#everyday-commands)
 - [Project templates](#project-templates)
 - [Language standard](#language-standard)
+- [Libraries](#libraries)
+- [Package and install](#package-and-install)
 - [Git](#git)
 - [Moving an older project](#moving-an-older-project)
 - [Updating and uninstalling](#updating-and-uninstalling)
@@ -104,8 +106,12 @@ hello/
   src/hello/         your code
   include/           public headers
   tests/             one folder per test program
+  benches/           one folder per benchmark program (optional)
   build/debug/       output (build/release with --release)
 ```
+
+Names: the project keeps the name you type (`my-app` is fine), while folders,
+files and code inside use snake_case (`src/my_app/`, `namespace my_app`).
 
 Already have a folder of source files? `cd` into it and run `cforge init`.
 
@@ -149,24 +155,30 @@ How a project is built:
 
 | Command | What it does |
 |---|---|
-| `cforge new <name>` | Create a project folder |
-| `cforge init` | Start a project in the current folder |
+| `cforge new <name>` / `cforge init` | Create a project folder / start one in the current folder |
 | `cforge build [--release]` | Build everything (debug by default) |
 | `cforge run <target> [-- args]` | Build and run a program |
-| `cforge test [filter]` | Build and run the test programs |
-| `cforge check` | Compile every source without linking, to find errors fast |
+| `cforge test [filter]` | Build and run the test programs in `tests/` |
 | `cforge bench [filter]` | Build (release) and run the programs in `benches/` |
+| `cforge check` | Compile every source without linking, to find errors fast |
 | `cforge watch [command]` | Run `build`, `check`, `test`, `bench` or `lint` again whenever a file changes |
 | `cforge clean [--all]` | Remove this mode's output (`--all`: every mode) |
 | `cforge std <value>` | Set the language standard |
-| `cforge doctor` | Check the compiler and the project's standard |
 | `cforge toolchain use <lang> <compiler>` | Pin the compiler for this project |
-| `cforge fmt` / `cforge lint` | clang-format / clang-tidy over your sources |
+| `cforge doctor` | Check the compiler, tools and the project |
+| `cforge info` | Show the project |
+
+Libraries, packaging and code tools:
+
+| Command | What it does |
+|---|---|
+| `cforge add` / `remove` / `lock` / `sync` / `update` / `tree` | Manage libraries (see [Libraries](#libraries)) |
+| `cforge outdated` | Tag-pinned git libraries that have a newer release |
+| `cforge package` / `install` / `uninstall` | Archive, install and remove (see [Package and install](#package-and-install)) |
+| `cforge publish [--tag t] [--public]` | Package and upload to a GitHub release (a draft unless `--public`; needs `gh`) |
+| `cforge fmt [--check]` / `cforge lint` | clang-format / clang-tidy over your sources |
 | `cforge compdb` | Write `compile_commands.json` for editors |
 | `cforge doc` | HTML documentation in `build/doc` (needs Doxygen) |
-| `cforge outdated` | Tag-pinned git libraries that have a newer release |
-| `cforge publish [--tag t] [--public]` | Package and upload to a GitHub release (a draft unless `--public`; needs `gh`) |
-| `cforge info` | Show the project |
 
 `cforge --help` lists everything; `cforge <command> -h` explains one command.
 
@@ -192,6 +204,11 @@ C or C++. All of them build without warnings and need no libraries.
 
 Run `cforge new <name>` in a terminal without `--lang` or `--template` and cforge
 shows a menu. In a script it uses C++ and no template.
+
+Generated code follows common conventions: snake_case folders, files and
+functions, C++ headers as `.hpp` with the API in a namespace named after the
+project, C headers as `.h` with a project prefix. `cforge generate <name>` makes
+an empty `src/<name>.c` or `.cpp` the same way.
 
 ---
 
@@ -289,6 +306,7 @@ cforge lock      # fetch what cforge.lock does not cover yet
 cforge sync      # fetch and build everything so later builds need no network
 cforge update    # fetch again (all, or: cforge update json)
 cforge tree      # the project and its libraries, transitive ones indented
+cforge outdated  # tag-pinned git libraries with a newer release (needs git)
 ```
 
 `build`, `run` and `test` lock and build libraries on their own. `--locked`
@@ -327,6 +345,7 @@ cforge install --prefix /opt/tools --force
 cforge install --git https://github.com/o/tool --tag v1.2.0     # build and install a program
 cforge install --url https://example.org/tool-1.2.tar.gz --sha256 <hex> --bin tool
 cforge uninstall tool          # removes exactly what install put there
+cforge publish                 # package, then a draft GitHub release with the archive (needs gh)
 cforge doctor                  # compiler, archiver, cache, lock, libraries, PATH
 ```
 
