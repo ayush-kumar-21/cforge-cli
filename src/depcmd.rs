@@ -1,4 +1,4 @@
-//! `cforge add`, `remove`, `lock`, `sync`, `update` and `tree`.
+//! `cforge add`, `remove`, `lock`, `sync`, `update`, `tree` and `outdated`.
 use crate::deps::{self, Cache, Policy};
 use crate::flags::Profile;
 use crate::lockfile::Lock;
@@ -123,6 +123,75 @@ pub fn tree(root: &Path, cache: &Cache) -> Result<String, String> {
         }
     }
     Ok(out.join("\n"))
+}
+
+/// "v1.2.3", "1.2" or "release-2.0.1" as numbers; `None` for anything else,
+/// and for pre-releases (rc, alpha, beta, ...), which are never suggested.
+fn parse_version(tag: &str) -> Option<Vec<u64>> {
+    let lower = tag.to_ascii_lowercase();
+    if ["rc", "alpha", "beta", "pre", "dev", "snapshot"].iter().any(|w| lower.contains(w)) {
+        return None;
+    }
+    let start = tag.find(|c: char| c.is_ascii_digit())?;
+    let v: Vec<u64> = tag[start..].split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    Some(v)
+}
+
+/// The newest release tag in `git ls-remote --tags` output.
+fn newest_tag(ls_remote: &str) -> Option<String> {
+    ls_remote
+        .lines()
+        .filter_map(|l| l.split('\t').nth(1)?.strip_prefix("refs/tags/"))
+        .filter(|t| !t.ends_with("^{}"))
+        .filter_map(|t| Some((parse_version(t)?, t.to_string())))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, t)| t)
+}
+
+/// One line per tag-pinned git dependency: what it is at and what is newest.
+fn outdated_lines(deps: &[Dependency], list_tags: &dyn Fn(&str) -> Result<String, String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in deps {
+        let Source::Git { url, tag: Some(tag), .. } = &d.source else { continue };
+        let line = match list_tags(url).map(|o| newest_tag(&o)) {
+            Err(e) => format!("{}  {tag}  (could not check: {e})", d.name),
+            Ok(None) => format!("{}  {tag}  (no release tags found)", d.name),
+            Ok(Some(latest)) => match (parse_version(tag), parse_version(&latest)) {
+                (Some(a), Some(b)) if b > a => format!("{}  {tag} -> {latest}", d.name),
+                (Some(_), Some(_)) => continue,
+                _ => format!("{}  {tag}  (newest is {latest}; the current tag is not a version number)", d.name),
+            },
+        };
+        out.push(line);
+    }
+    out
+}
+
+/// `git ls-remote --tags <url>`: https only, never asks for a password, and
+/// nothing the repository contains is run.
+fn git_tags(url: &str) -> Result<String, String> {
+    manifest::check_transport(url)?;
+    let out = std::process::Command::new("git")
+        .args(["ls-remote", "--tags", "--refs", "--", url])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git is needed to list tags: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("git failed").to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `cforge outdated`: the project's own tag-pinned libraries that have a
+/// newer release. Changes nothing; run `cforge add` again to take one.
+pub fn outdated(root: &Path) -> Result<String, String> {
+    let m: Manifest = manifest::load(root)?;
+    let mut all = m.dependencies()?;
+    all.extend(m.dev_dependencies()?);
+    let lines = outdated_lines(&all, &git_tags);
+    Ok(if lines.is_empty() { "All tag-pinned libraries are up to date.".to_string() } else { lines.join("\n") })
 }
 
 /// Reads `add`'s arguments: the dependency and whether it is a dev-dependency.
@@ -324,5 +393,42 @@ mod tests {
             assert!(e.contains("--system") || e.contains("unknown") || e.contains("needs a value"), "{bad:?}: {e}");
         }
         assert!(parse_add(&args(&["z"])).unwrap_err().contains("--git <url>"));
+    }
+
+    #[test]
+    fn versions_parse_from_common_tag_shapes_and_skip_prereleases() {
+        assert_eq!(parse_version("v1.2.3"), Some(vec![1, 2, 3]));
+        assert_eq!(parse_version("release-2.10"), Some(vec![2, 10]));
+        assert_eq!(parse_version("1.0.0-rc1"), None);
+        assert_eq!(parse_version("nightly"), None);
+        assert_eq!(parse_version("v1.x"), None);
+    }
+
+    #[test]
+    fn the_newest_tag_compares_numbers_not_text() {
+        let out = "aaa\trefs/tags/v1.9.0\nbbb\trefs/tags/v1.10.0\nccc\trefs/tags/v2.0.0-beta1\nddd\trefs/tags/junk\n";
+        assert_eq!(newest_tag(out).as_deref(), Some("v1.10.0"));
+        assert_eq!(newest_tag("nothing"), None);
+    }
+
+    #[test]
+    fn outdated_reports_only_newer_tag_pinned_git_libraries() {
+        let git = |name: &str, tag: Option<&str>| Dependency {
+            name: name.into(),
+            source: Source::Git { url: "https://example.com/a/b".into(), tag: tag.map(String::from), rev: None },
+            build: None,
+        };
+        let url = Dependency {
+            name: "u".into(),
+            source: Source::Url { url: "https://x/y.tgz".into(), sha256: "0".repeat(64) },
+            build: None,
+        };
+        let lister = |_: &str| Ok("a\trefs/tags/v1.10.0\nb\trefs/tags/v1.2.0\n".to_string());
+        let lines = outdated_lines(&[git("old", Some("v1.2.0")), git("same", Some("v1.10.0")), url], &lister);
+        assert_eq!(lines, ["old  v1.2.0 -> v1.10.0"]);
+        let down = |_: &str| Err("offline".to_string());
+        let lines = outdated_lines(&[git("a", Some("v1.0.0"))], &down);
+        assert!(lines[0].contains("could not check: offline"), "{lines:?}");
+        assert!(outdated_lines(&[git("pinned", None)], &lister).is_empty(), "rev-pinned is skipped");
     }
 }

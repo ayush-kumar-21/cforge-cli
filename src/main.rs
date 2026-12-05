@@ -48,6 +48,7 @@ pub fn usage() -> ! {
     row("sync", "", "Fetch and build every library so later builds need no network");
     row("update", "[name]", "Fetch libraries again and relock them");
     row("tree", "", "Show the project and its libraries");
+    row("outdated", "", "List tag-pinned git libraries that have a newer release (needs git and the network)");
     println!();
     println!("PACKAGING");
     row("package", "", "Archive the built programs, library and headers (release by default)");
@@ -320,7 +321,7 @@ fn dependency_command(cmd: &str, args: &[String]) {
         let flag = if f.frozen { "--frozen" } else { "--locked" };
         die(&format!("'{cmd}' changes cforge.toml or cforge.lock, which {flag} forbids"));
     }
-    if f.dry_run && cmd != "tree" {
+    if f.dry_run && !matches!(cmd, "tree" | "outdated") {
         platform::status(&format!("+ cforge {cmd} (dry run: nothing is fetched or written)"));
         return;
     }
@@ -336,6 +337,8 @@ fn dependency_command(cmd: &str, args: &[String]) {
         "lock" => depcmd::lock(&root, &cache),
         "update" => depcmd::update(&root, &cache, args),
         "sync" => depcmd::sync(&root, &cache, f.mode(), policy),
+        "outdated" if f.frozen => Err("'outdated' needs the network, which --frozen forbids".to_string()),
+        "outdated" => depcmd::outdated(&root).map(|t| println!("{t}")),
         _ => depcmd::tree(&root, &cache).map(|t| println!("{t}")),
     };
     if let Err(e) = result {
@@ -462,7 +465,7 @@ fn main() {
             cmd,
             "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",
         ),
-        "add" | "remove" | "lock" | "sync" | "update" | "tree" => dependency_command(cmd, args),
+        "add" | "remove" | "lock" | "sync" | "update" | "tree" | "outdated" => dependency_command(cmd, args),
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),
