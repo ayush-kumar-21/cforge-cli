@@ -220,11 +220,92 @@ fn flag(args: &mut Vec<String>, name: &str) -> bool {
     args.len() != before
 }
 
-/// `cforge install [--prefix <dir>] [--force]`.
+/// Builds and installs a program from a GitHub tag/commit or a hashed https
+/// archive. Everything stage 2 checks for libraries is checked here too; the
+/// downloaded project's own libraries are never "named by the person".
+pub fn install_source(
+    cache: &crate::deps::Cache,
+    prefix: &Path,
+    source: crate::manifest::Source,
+    bin: Option<&str>,
+    force: bool,
+) -> Result<Receipt, String> {
+    use crate::manifest::{Dependency, Kind, Source};
+    let d = Dependency { name: "program".into(), source: source.clone(), build: None };
+    let mut lock = crate::lockfile::Lock::empty();
+    let fetched = crate::deps::resolve_one(cache, &d, &mut lock, false, true)?;
+    let hash = fetched.locked.hash.clone();
+    let mut m = crate::manifest::load(&fetched.dir).map_err(|e| format!("the downloaded project: {e}"))?;
+    if m.project.kind != Kind::Bin {
+        return Err(format!(
+            "{} is a library, not a program; use `cforge add` to use it from a project",
+            m.project.name
+        ));
+    }
+    // The downloaded project's own compiler pin is never honoured.
+    m.toolchain = crate::manifest::Toolchain::default();
+    crate::platform::status(&format!("Installing {} {} (sha256 {hash})", m.project.name, m.project.version));
+    // Its own lock file, if it ships one, pins its libraries.
+    let mut lock = crate::lockfile::load(&fetched.dir).unwrap_or_else(|_| crate::lockfile::Lock::empty());
+    let mut untrusted = cache.clone();
+    untrusted.untrusted_root = true;
+    let libs = crate::deps::build::build_all(&untrusted, &m, crate::flags::Profile::Release, false, &mut lock)?;
+    let plan = crate::deps::build::build_program(&fetched.dir, &hash, &mut m, libs)?;
+    let mut s = crate::package::shipped(&fetched.dir, &m, crate::flags::Profile::Release, &plan)?;
+    if let Some(b) = bin {
+        let want = format!("bin/{b}{}", std::env::consts::EXE_SUFFIX);
+        if !s.files.iter().any(|f| f.1 == want) {
+            let have: Vec<&str> = s.files.iter().filter_map(|f| f.1.strip_prefix("bin/")).collect();
+            return Err(format!("no program named {b:?}; it has: {}", have.join(", ")));
+        }
+        s.files.retain(|f| !f.1.starts_with("bin/") || f.1 == want);
+    }
+    let files = install_files(prefix, &s, force)?;
+    let (shown, resolved) = match &source {
+        Source::Git { url, tag, rev } => (url.clone(), tag.clone().or_else(|| rev.clone()).unwrap_or_default()),
+        Source::Url { url, .. } => (crate::deps::fetch::display_url(url), crate::deps::fetch::display_url(url)),
+        Source::System => unreachable!(),
+    };
+    let r = Receipt { name: s.name, version: s.version, source: shown, resolved, hash, files };
+    write_receipt(prefix, &r)?;
+    Ok(r)
+}
+
+/// `cforge install [--prefix <dir>] [--force]`, or with `--git`/`--url`
+/// `[--bin <name>]`: a program from source.
 pub fn install_project(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let force = flag(&mut args, "--force");
     let prefix = prefix_arg(&mut args)?;
+    if args.iter().any(|a| a == "--git" || a == "--url") {
+        let mut bin = None;
+        if let Some(i) = args.iter().position(|a| a == "--bin") {
+            bin = Some(args.get(i + 1).cloned().ok_or("--bin needs a program name")?);
+            args.drain(i..=i + 1);
+        }
+        let mut forms = vec!["_".to_string()];
+        forms.extend(args);
+        let (dep, dev) = crate::depcmd::parse_add(&forms)?;
+        if dev {
+            return Err("--dev only applies to `cforge add`".into());
+        }
+        let mut cache = crate::deps::Cache::standard();
+        cache.offline = crate::deps::Policy::from_flags() == crate::deps::Policy::Frozen;
+        if crate::flags::get().dry_run {
+            println!("+ install {:?} under {}", dep.source, prefix.display());
+            return Ok(());
+        }
+        crate::toolchain::ensure_compiler_selected();
+        let r = install_source(&cache, &prefix, dep.source, bin.as_deref(), force)?;
+        crate::platform::status(&format!(
+            "Installed {} {} ({} files) under {}",
+            r.name,
+            r.version,
+            r.files.len(),
+            prefix.display()
+        ));
+        return Ok(());
+    }
     if let Some(extra) = args.first() {
         return Err(format!("unexpected argument {extra:?}"));
     }
@@ -464,6 +545,151 @@ mod tests {
         assert!(uninstall(&d, "nope").unwrap_err().contains("not installed"));
         for bad in ["../x", "a/b", ""] {
             assert!(uninstall(&d, bad).is_err(), "{bad:?}");
+        }
+    }
+
+    mod from_source {
+        use super::*;
+        use crate::deps::testserver::{tar_gz, Reply, Server};
+        use crate::deps::Cache;
+        use crate::manifest::Source;
+
+        fn have_cc() -> bool {
+            crate::platform::command_exists("cc") && crate::platform::command_exists("ar")
+        }
+
+        fn toml(name: &str, kind: &str, extra: &str) -> String {
+            format!("[project]\nname = \"{name}\"\nlanguage = \"c\"\nkind = \"{kind}\"\n{extra}")
+        }
+
+        fn serve(s: &Server, path: &str, files: &[(&str, &str)]) -> Source {
+            let bytes = tar_gz(&files.iter().map(|(n, c)| (*n, c.as_bytes())).collect::<Vec<_>>());
+            s.route(path, Reply::Body(bytes.clone()));
+            Source::Url { url: s.url(path), sha256: crate::sha256::hex(&bytes) }
+        }
+
+        fn setup(label: &str) -> (PathBuf, Cache, PathBuf) {
+            let d = temp(label);
+            (d.clone(), Cache::at(&d.join("cache")), d.join("prefix"))
+        }
+
+        const MAIN: &str = "int main(void) { return 0; }\n";
+
+        #[test]
+        fn installs_a_program_from_a_url_archive_and_records_the_hash() {
+            if !have_cc() {
+                return;
+            }
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_ok");
+            let src = serve(
+                &s,
+                "/p.tgz",
+                &[("cforge.toml", &toml("prog", "bin", "")), ("src/main.c", MAIN), ("LICENSE", "mit")],
+            );
+            let Source::Url { sha256, .. } = &src else { unreachable!() };
+            let sha = sha256.clone();
+            let r = install_source(&cache, &prefix, src, None, false).unwrap();
+            assert_eq!(r.hash, sha);
+            assert!(prefix.join(format!("bin/prog{}", std::env::consts::EXE_SUFFIX)).is_file());
+            assert!(prefix.join("share/doc/prog/LICENSE").is_file());
+            assert_eq!(load_receipt(&prefix, "prog").unwrap().unwrap(), r);
+            uninstall(&prefix, "prog").unwrap();
+            assert!(!prefix.join("bin").exists());
+        }
+
+        #[test]
+        fn a_library_project_is_refused_with_a_hint_to_use_add() {
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_lib");
+            let src = serve(&s, "/l.tgz", &[("cforge.toml", &toml("lib1", "lib", "")), ("src/l.c", "int l;\n")]);
+            let e = install_source(&cache, &prefix, src, None, false).map(|_| ()).unwrap_err();
+            assert!(e.contains("cforge add"), "{e}");
+            assert!(!prefix.exists() || prefix.read_dir().unwrap().count() == 0);
+        }
+
+        #[test]
+        fn a_wrong_sha256_is_refused_and_nothing_is_installed() {
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_sha");
+            let Source::Url { url, .. } =
+                serve(&s, "/p.tgz", &[("cforge.toml", &toml("prog", "bin", "")), ("src/main.c", MAIN)])
+            else {
+                unreachable!()
+            };
+            let e = install_source(&cache, &prefix, Source::Url { url, sha256: "0".repeat(64) }, None, false)
+                .map(|_| ())
+                .unwrap_err();
+            assert!(e.contains("does not match"), "{e}");
+            assert!(!prefix.exists());
+        }
+
+        #[test]
+        fn its_toolchain_pin_is_ignored() {
+            if !have_cc() {
+                return;
+            }
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_pin");
+            let src = serve(
+                &s,
+                "/p.tgz",
+                &[
+                    ("cforge.toml", &toml("prog", "bin", "[toolchain]\nc = \"/nonexistent/evil-cc\"\n")),
+                    ("src/main.c", MAIN),
+                ],
+            );
+            install_source(&cache, &prefix, src, None, false).unwrap();
+        }
+
+        #[test]
+        fn bin_selects_one_program_and_an_unknown_name_lists_the_choices() {
+            if !have_cc() {
+                return;
+            }
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_bin");
+            let src = serve(
+                &s,
+                "/p.tgz",
+                &[("cforge.toml", &toml("prog", "bin", "")), ("src/main.c", MAIN), ("src/bin/other.c", MAIN)],
+            );
+            let e = install_source(&cache, &prefix, src.clone(), Some("nope"), false).map(|_| ()).unwrap_err();
+            assert!(e.contains("prog") && e.contains("other"), "{e}");
+            install_source(&cache, &prefix, src, Some("other"), false).unwrap();
+            let exe = |n: &str| prefix.join(format!("bin/{n}{}", std::env::consts::EXE_SUFFIX));
+            assert!(exe("other").is_file() && !exe("prog").exists());
+        }
+
+        #[test]
+        fn a_dependency_of_the_program_on_an_internal_host_is_refused() {
+            if !have_cc() {
+                return;
+            }
+            let s = Server::start();
+            let (_, mut cache, prefix) = setup("src_ssrf");
+            cache.trust_all_hosts = false; // as in a real run
+            let lib = serve(&s, "/low.tgz", &[("cforge.toml", &toml("low", "lib", "")), ("src/l.c", "int l;\n")]);
+            let Source::Url { url, sha256 } = &lib else { unreachable!() };
+            let extra = format!("[dependencies]\nlow = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+            let src = serve(&s, "/p.tgz", &[("cforge.toml", &toml("prog", "bin", &extra)), ("src/main.c", MAIN)]);
+            let e = install_source(&cache, &prefix, src, None, false).map(|_| ()).unwrap_err();
+            assert!(e.contains("internal address"), "{e}");
+            assert!(!prefix.exists());
+        }
+
+        #[test]
+        fn installing_twice_downloads_once() {
+            if !have_cc() {
+                return;
+            }
+            let s = Server::start();
+            let (_, cache, prefix) = setup("src_twice");
+            let src = serve(&s, "/p.tgz", &[("cforge.toml", &toml("prog", "bin", "")), ("src/main.c", MAIN)]);
+            install_source(&cache, &prefix, src.clone(), None, false).unwrap();
+            let hits = s.hits();
+            install_source(&cache, &prefix, src, None, false).unwrap();
+            assert_eq!(s.hits(), hits, "the second install uses the cache");
         }
     }
 }

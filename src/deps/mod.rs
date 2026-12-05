@@ -11,6 +11,7 @@ pub mod system;
 pub mod testserver;
 
 /// Where downloaded and built libraries live, shared by every project.
+#[derive(Clone)]
 pub struct Cache {
     pub root: PathBuf,
     /// Replaces `https://github.com` when set; only tests use this.
@@ -20,6 +21,9 @@ pub struct Cache {
     /// Tests only: treat every dependency as named by the project itself, so
     /// local test servers can stand in for transitive ones.
     pub trust_all_hosts: bool,
+    /// The root manifest was downloaded, not written by the person at the
+    /// keyboard, so its dependencies are not "direct" either.
+    pub untrusted_root: bool,
 }
 
 /// What a build may do about `cforge.lock`.
@@ -74,11 +78,17 @@ static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 
 impl Cache {
     pub fn standard() -> Cache {
-        Cache { root: cache_root(), github_base: None, offline: false, trust_all_hosts: false }
+        Cache { root: cache_root(), github_base: None, offline: false, trust_all_hosts: false, untrusted_root: false }
     }
     #[cfg(test)]
     pub fn at(root: &Path) -> Cache {
-        Cache { root: root.to_path_buf(), github_base: None, offline: false, trust_all_hosts: cfg!(test) }
+        Cache {
+            root: root.to_path_buf(),
+            github_base: None,
+            offline: false,
+            trust_all_hosts: cfg!(test),
+            untrusted_root: false,
+        }
     }
 
     fn archives(&self) -> PathBuf {

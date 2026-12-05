@@ -2,6 +2,14 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[allow(dead_code)]
+#[path = "../src/sha256.rs"]
+mod sha256;
+#[allow(dead_code)]
+#[path = "../src/deps/testserver.rs"]
+mod testserver;
+use testserver::{tar_gz, Reply, Server};
+
 fn scratch_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cforge_packaging_{label}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -133,4 +141,45 @@ fn install_never_overwrites_or_touches_what_it_did_not_install() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("--force"), "{}", text(&out.stderr));
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own program");
+}
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
+fn install_from_url_then_uninstall_and_a_second_install_is_cached() {
+    let base = scratch_dir("fromurl");
+    let server = Server::start();
+    let toml = "[project]\nname = \"tool\"\nlanguage = \"c\"\nkind = \"bin\"\n";
+    let bytes = tar_gz(&[("cforge.toml", toml.as_bytes()), ("src/main.c", b"int main(void) { return 0; }\n")]);
+    server.route("/tool.tgz", Reply::Body(bytes.clone()));
+    let (url, sha, prefix) = (server.url("/tool.tgz"), sha256::hex(&bytes), base.join("prefix"));
+    let p = prefix.to_string_lossy().into_owned();
+    let out = ok(&run(&base, &["install", "--url", &url, "--sha256", &sha, "--prefix", &p]), "install");
+    assert!(out.contains(&sha), "the archive hash is printed: {out}");
+    let exe = prefix.join("bin").join(format!("tool{}", std::env::consts::EXE_SUFFIX));
+    assert!(Command::new(&exe).status().unwrap().success());
+    let hits = server.hits();
+    ok(&run(&base, &["install", "--url", &url, "--sha256", &sha, "--prefix", &p]), "install again");
+    assert_eq!(server.hits(), hits, "the second install downloads nothing");
+    ok(&run(&base, &["uninstall", "tool", "--prefix", &p]), "uninstall");
+    assert!(!exe.exists());
+}
+
+#[test]
+fn install_from_source_needs_a_hash_or_a_pinned_tag_and_https() {
+    let base = scratch_dir("srcargs");
+    for args in [
+        &["install", "--url", "https://example.org/a.tgz"][..],
+        &["install", "--git", "https://github.com/o/r"],
+        &["install", "--url", "http://example.org/a.tgz", "--sha256", &"0".repeat(64)],
+    ] {
+        let out = run(&base, args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            text(&out.stderr).contains("--sha256")
+                || text(&out.stderr).contains("--tag")
+                || text(&out.stderr).contains("https"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
 }

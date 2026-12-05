@@ -163,10 +163,10 @@ pub fn build_key(hash: &str, compiler_id: &str, mode: Profile, std: &str, cflags
 /// One builder at a time per folder: two cforge processes sharing a cache must
 /// not write the same objects. The operating system's file lock is held while
 /// building and released when the process ends, however it ends.
-struct BuildLock(#[allow(dead_code)] std::fs::File); // held for its lock; released on drop
+pub struct BuildLock(#[allow(dead_code)] std::fs::File); // held for its lock; released on drop
 
 impl BuildLock {
-    fn acquire(path: PathBuf) -> Result<BuildLock, String> {
+    pub fn acquire(path: PathBuf) -> Result<BuildLock, String> {
         let f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -234,6 +234,11 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Whether the library being built was named by the person running cforge.
+    fn direct(&self) -> bool {
+        (self.stack.len() == 1 && !self.cache.untrusted_root) || self.cache.trust_all_hosts
+    }
+
     /// `roots` and everything they need, each once.
     fn closure(&self, roots: &[String]) -> Vec<Built> {
         let mut seen: Vec<String> = Vec::new();
@@ -249,11 +254,10 @@ impl Walk<'_> {
 
     fn build_one(&mut self, d: &Dependency) -> Result<Built, String> {
         if d.source == Source::System {
-            resolve_one(self.cache, d, self.lock, false, self.stack.len() == 1 || self.cache.trust_all_hosts)?; // records it in the lock
+            resolve_one(self.cache, d, self.lock, false, self.direct())?; // records it in the lock
             return crate::deps::system::find(&d.name, &crate::deps::system::SearchPaths::standard());
         }
-        let fetched =
-            resolve_one(self.cache, d, self.lock, false, self.stack.len() == 1 || self.cache.trust_all_hosts)?;
+        let fetched = resolve_one(self.cache, d, self.lock, false, self.direct())?;
         let mut p = prepare(d, &fetched.dir)?;
         for t in &p.own_deps {
             self.visit(t)?;
@@ -305,6 +309,31 @@ impl Walk<'_> {
             dev: false,
         })
     }
+}
+
+/// Builds a downloaded program (`m`, whose sources are in `dir`) in release
+/// mode against its already built libraries, in a folder keyed by the archive
+/// hash, the compiler and the libraries. Returns the plan that was built.
+pub fn build_program(
+    dir: &Path,
+    archive_hash: &str,
+    m: &mut Manifest,
+    built: Vec<Built>,
+) -> Result<plan::Plan, String> {
+    let compiler = crate::engine::plan::compiler(m, dir)?;
+    let var = if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" };
+    let cflags = std::env::var(var).unwrap_or_default();
+    let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
+    let inputs = format!(
+        "program|{:?}",
+        built.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
+    );
+    let key = build_key(archive_hash, &ident, Profile::Release, &m.project.standard, &cflags, &inputs);
+    m.paths.build = format!("build-{key}");
+    let _guard = BuildLock::acquire(dir.join(format!("{}.lock", m.paths.build)))?;
+    let opts = plan::Options { mode: Profile::Release, standard: None, tests: false };
+    let extras = Extras { deps: built, ..Extras::default() };
+    crate::engine::exec::build_manifest(dir, m, &opts, None, &extras).map(|(p, _)| p)
 }
 
 /// Builds every dependency of the project (dev-dependencies too when `tests`),
