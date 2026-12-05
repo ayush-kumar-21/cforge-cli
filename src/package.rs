@@ -144,6 +144,12 @@ pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, S
 
 /// `cforge package`: build (release unless `--profile` says otherwise) and archive.
 pub fn cmd() -> Result<(), String> {
+    package_project().map(|_| ())
+}
+
+/// Builds and archives the project in the current folder; the archive's path,
+/// or `None` under `--dry-run`, which only lists what would go in.
+pub fn package_project() -> Result<Option<PathBuf>, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let m = crate::manifest::load(&root)?;
     let f = crate::flags::get();
@@ -160,7 +166,7 @@ pub fn cmd() -> Result<(), String> {
         for (_, rel, _) in shipped(&root, &m, mode, &plan)?.files {
             println!("+ {rel}");
         }
-        return Ok(());
+        return Ok(None);
     }
     crate::toolchain::ensure_compiler_selected();
     let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
@@ -170,7 +176,7 @@ pub fn cmd() -> Result<(), String> {
     let dest = root.join(&m.paths.build).join("package").join(name);
     let hash = write_archive(&s, &dest, as_zip)?;
     crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
-    Ok(())
+    Ok(Some(dest))
 }
 
 #[cfg(test)]

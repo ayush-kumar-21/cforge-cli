@@ -68,6 +68,7 @@ pub(crate) fn need_tool(tool: &str) {
     let how = match platform::os() {
         platform::Os::Macos => format!("brew install {}", if tool == "clang-tidy" { "llvm" } else { tool }),
         platform::Os::Windows if tool == "doxygen" => "winget install DimitriVanHeesch.Doxygen".to_string(),
+        platform::Os::Windows if tool == "gh" => "winget install GitHub.cli".to_string(),
         platform::Os::Windows => "winget install LLVM.LLVM".to_string(),
         _ => format!("apt install {tool}  (or your distribution's package for it)"),
     };
