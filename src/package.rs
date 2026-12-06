@@ -133,7 +133,11 @@ fn zip(s: &Shipped) -> Result<Vec<u8>, String> {
 /// Writes the archive to `dest` (and `<dest>.sha256`), returning its SHA-256.
 /// Same inputs give the same bytes.
 pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, String> {
-    let bytes = if as_zip { zip(s)? } else { tar_gz(s)? };
+    write_bytes(if as_zip { zip(s)? } else { tar_gz(s)? }, dest)
+}
+
+/// Writes `bytes` to `dest` and `<dest>.sha256`, returning the SHA-256.
+pub fn write_bytes(bytes: Vec<u8>, dest: &Path) -> Result<String, String> {
     let hash = crate::sha256::hex(&bytes);
     let dir = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -144,14 +148,38 @@ pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, S
     Ok(hash)
 }
 
-/// `cforge package`: build (release unless `--profile` says otherwise) and archive.
-pub fn cmd() -> Result<(), String> {
-    package_project().map(|_| ())
+/// What `cforge package` writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// `.tar.gz` (`.zip` on Windows).
+    Archive,
+    Deb,
+    Rpm,
+}
+
+/// `cforge package [--format archive|deb|rpm]`: build (release unless
+/// `--profile` says otherwise) and package.
+pub fn cmd(args: &[String]) -> Result<(), String> {
+    let format = match args {
+        [] => Format::Archive,
+        [f, v] if f == "--format" => match v.as_str() {
+            "archive" | "tar" | "zip" => Format::Archive,
+            "deb" => Format::Deb,
+            "rpm" => Format::Rpm,
+            other => return Err(format!("unknown --format {other:?} (expected archive|deb|rpm)")),
+        },
+        _ => return Err("usage: cforge package [--format archive|deb|rpm]".into()),
+    };
+    package_as(format).map(|_| ())
 }
 
 /// Builds and archives the project in the current folder; the archive's path,
 /// or `None` under `--dry-run`, which only lists what would go in.
 pub fn package_project() -> Result<Option<PathBuf>, String> {
+    package_as(Format::Archive)
+}
+
+fn package_as(format: Format) -> Result<Option<PathBuf>, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let m = crate::manifest::load(&root)?;
     let f = crate::flags::get();
@@ -170,15 +198,45 @@ pub fn package_project() -> Result<Option<PathBuf>, String> {
         }
         return Ok(None);
     }
+    if format != Format::Archive && crate::platform::os() != crate::platform::Os::Linux {
+        return Err("a .deb or .rpm holds Linux programs: run `cforge package` on Linux (a container works)".into());
+    }
     crate::toolchain::ensure_compiler_selected();
     let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
     let s = shipped(&root, &m, mode, &plan)?;
+    if format != Format::Archive {
+        return system_package(&root, &m, &s, format).map(Some);
+    }
     let as_zip = crate::platform::os() == crate::platform::Os::Windows;
     let name = format!("{}.{}", archive_name(&m), if as_zip { "zip" } else { "tar.gz" });
     let dest = root.join(&m.paths.build).join("package").join(name);
     let hash = write_archive(&s, &dest, as_zip)?;
     crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
     Ok(Some(dest))
+}
+
+/// A `.deb` or `.rpm` in `build/package/`, next to its `.sha256`.
+fn system_package(root: &Path, m: &Manifest, s: &Shipped, format: Format) -> Result<PathBuf, String> {
+    use crate::sysinstall as si;
+    let p = &m.project;
+    let meta = si::Meta {
+        name: p.name.clone(),
+        version: p.version.clone(),
+        description: p.description.clone().unwrap_or_else(|| format!("{} {}", p.name, p.version)),
+        maintainer: p.maintainer.clone().unwrap_or_else(|| "Unknown <unknown@example.invalid>".into()),
+        license: p.license.clone().unwrap_or_else(|| "Unspecified".into()),
+    };
+    let files = si::entries(s)?;
+    let (bytes, file) = if format == Format::Deb {
+        let name = si::deb_name(&p.name)?;
+        (si::deb(&files, &meta)?, format!("{name}_{}_{}.deb", clean(&p.version), si::arch(true)?))
+    } else {
+        (si::rpm(&files, &meta)?, format!("{}-{}-1.{}.rpm", clean(&p.name), clean(&p.version), si::arch(false)?))
+    };
+    let dest = root.join(&m.paths.build).join("package").join(file);
+    let hash = write_bytes(bytes, &dest)?;
+    crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
+    Ok(dest)
 }
 
 #[cfg(test)]

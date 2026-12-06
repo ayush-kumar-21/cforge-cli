@@ -49,7 +49,7 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** system installers
+**Not here yet:** a Windows `.msi` installer
 (`.deb`, `.rpm`, `.msi`).
 
 ---
@@ -273,6 +273,28 @@ script directly from a clone of this repository: `./uninstall.sh` on
 macOS/Linux, `.\uninstall.ps1` on Windows.
 
 ---
+
+### System packages
+
+```sh
+cforge package --format deb     # build/package/<name>_<version>_<arch>.deb
+cforge package --format rpm     # build/package/<name>-<version>-1.<arch>.rpm
+```
+
+Run on Linux. cforge writes both formats itself, so neither `dpkg` nor `rpmbuild`
+is needed. Programs install to `/usr/bin`, libraries to `/usr/lib`, headers to
+`/usr/include`, LICENSE and README to `/usr/share/doc/<name>`. Describe the
+package in `cforge.toml`:
+
+```toml
+[project]
+description = "One line about it"
+maintainer = "Your Name <you@example.org>"
+license = "MIT"
+```
+
+The same inputs give the same bytes. The `.rpm` is unsigned and needs rpm 4.14
+(2017) or newer.
 
 ### Shared libraries
 

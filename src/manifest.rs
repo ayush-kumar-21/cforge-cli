@@ -45,6 +45,15 @@ pub struct Project {
     #[serde(default)]
     pub standard: String,
     pub kind: Kind,
+    /// One line about the project, for installers (.deb, .rpm, .msi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who looks after it, as `Name <email>`, for installers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintainer: Option<String>,
+    /// An SPDX license name such as `MIT`, for installers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
 }
 
 fn default_version() -> String {
@@ -515,6 +524,9 @@ impl Manifest {
                 language: lang,
                 standard: standard.unwrap_or(default_standard(lang)).to_string(),
                 kind,
+                description: None,
+                maintainer: None,
+                license: None,
             },
             toolchain: Toolchain::default(),
             paths: default_paths(),

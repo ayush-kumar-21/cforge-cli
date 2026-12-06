@@ -17,6 +17,7 @@ mod project;
 mod publish;
 mod selfmgmt;
 mod sha256;
+mod sysinstall;
 mod templates;
 mod toolchain;
 mod version;
@@ -284,10 +285,13 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ),
         ("uninstall", _) => Some("Usage: cforge uninstall <name> [--prefix <dir>]\n\nRemoves the files 'install' put there, except ones you changed since."),
         ("package", _) => Some(
-            "Usage: cforge package [--profile <name>]\n\n\
+            "Usage: cforge package [--format archive|deb|rpm] [--profile <name>]\n\n\
              Builds (release unless told otherwise) and writes build/package/<name>-<version>-<os>-<arch>.tar.gz\n\
              (.zip on Windows) and a .sha256 file: programs in bin/, the library in lib/, public headers in\n\
-             include/, plus LICENSE and README. The same inputs give the same bytes.",
+             include/, plus LICENSE and README. The same inputs give the same bytes.\n\n\
+             --format deb|rpm (on Linux) writes build/package/<name>_<version>_<arch>.deb or\n\
+             <name>-<version>-1.<arch>.rpm instead, installing under /usr. Set description, maintainer and\n\
+             license under [project] in cforge.toml; no dpkg or rpmbuild is needed.",
         ),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) => Some("Usage: cforge fmt [--check] [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests). With --check nothing is changed and the exit code is 1 if any file would change."),
@@ -512,7 +516,7 @@ fn main() {
         "bench" => build::bench_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
         "package" => {
-            if let Err(e) = package::cmd() {
+            if let Err(e) = package::cmd(args) {
                 die(&e);
             }
         }

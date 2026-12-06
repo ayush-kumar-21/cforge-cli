@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### System packages
+- `cforge package --format deb|rpm` (on Linux) writes a `.deb` or `.rpm` byte for byte, with no new dependency and no dpkg or rpmbuild: programs in `/usr/bin`, libraries in `/usr/lib`, headers in `/usr/include`, docs in `/usr/share/doc/<name>`. New optional `[project]` fields `description`, `maintainer` and `license`. Reproducible output; CI checks the files with the real `dpkg-deb` and `rpm`.
+
 ### Shared libraries
 - `kind = "shared"` (or `cforge new --template library --lib-type shared`) builds `.so`, `.dylib` or `.dll` for the system it is built for (also with `--target`): position-independent code, a `@rpath` install name on macOS, shipped in `lib/` (DLLs in `bin/`) by `package` and `install`. A library that is shared is still linked statically when another project depends on it.
 

@@ -1,0 +1,110 @@
+//! `.deb` and `.rpm` through the compiled `cforge` binary. The real checks run on
+//! Linux and use dpkg-deb and rpm when the machine has them (CI installs rpm):
+//! `cargo test --test system_packages -- --ignored --nocapture`.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn scratch(label: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("cforge_syspkg_{label}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cforge"))
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("failed to launch")
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn have(tool: &str) -> bool {
+    Command::new(tool).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+}
+
+fn out(cmd: &mut Command) -> String {
+    let o = cmd.output().expect("tool failed to start");
+    assert!(o.status.success(), "{cmd:?}:\n{}", text(&o));
+    text(&o)
+}
+
+#[test]
+fn bad_formats_and_other_systems_are_refused_before_any_build() {
+    let base = scratch("refuse");
+    let bad = run(&base, &["package", "--format", "msi2"]);
+    assert!(!bad.status.success() && text(&bad).contains("unknown --format"), "{}", text(&bad));
+    if !cfg!(target_os = "linux") {
+        let new = run(&base, &["new", "p", "--lang", "c", "--template", "console-app"]);
+        assert!(new.status.success(), "{}", text(&new));
+        let deb = run(&base.join("p"), &["package", "--format", "deb"]);
+        assert!(!deb.status.success() && text(&deb).contains("run `cforge package` on Linux"), "{}", text(&deb));
+    }
+}
+
+#[test]
+#[ignore = "builds with the system compiler; checks with dpkg-deb and rpm where present"]
+fn a_real_project_becomes_an_installable_deb_and_rpm() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let base = scratch("real");
+    assert!(run(&base, &["new", "hello", "--lang", "c", "--template", "console-app"]).status.success());
+    let p = base.join("hello");
+    let toml = std::fs::read_to_string(p.join("cforge.toml")).unwrap().replace(
+        "[project]",
+        "[project]\ndescription = \"Says hello\"\nmaintainer = \"Dev <dev@example.org>\"\nlicense = \"MIT\"",
+    );
+    std::fs::write(p.join("cforge.toml"), toml).unwrap();
+    std::fs::write(p.join("LICENSE"), "MIT\n").unwrap();
+
+    let deb = run(&p, &["package", "--format", "deb"]);
+    assert!(deb.status.success(), "{}", text(&deb));
+    let deb_file = std::fs::read_dir(p.join("build/package"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|f| f.extension().is_some_and(|x| x == "deb"))
+        .expect("a .deb");
+    let rpm = run(&p, &["package", "--format", "rpm"]);
+    assert!(rpm.status.success(), "{}", text(&rpm));
+    let rpm_file = std::fs::read_dir(p.join("build/package"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|f| f.extension().is_some_and(|x| x == "rpm"))
+        .expect("an .rpm");
+    // The same inputs give the same bytes.
+    let first = std::fs::read(&deb_file).unwrap();
+    assert!(run(&p, &["package", "--format", "deb"]).status.success());
+    assert_eq!(first, std::fs::read(&deb_file).unwrap(), "a .deb must be reproducible");
+
+    if have("dpkg-deb") {
+        let info = out(Command::new("dpkg-deb").arg("--info").arg(&deb_file));
+        assert!(info.contains("Package: hello") && info.contains("Maintainer: Dev <dev@example.org>"), "{info}");
+        let contents = out(Command::new("dpkg-deb").arg("--contents").arg(&deb_file));
+        assert!(contents.contains("./usr/bin/hello") || contents.contains("usr/bin/hello"), "{contents}");
+        let root = base.join("deb-root");
+        out(Command::new("dpkg-deb").arg("-x").arg(&deb_file).arg(&root));
+        let ran = Command::new(root.join("usr/bin/hello")).output().unwrap();
+        assert!(ran.status.success(), "the program from the package must run");
+    } else {
+        println!("dpkg-deb not found: .deb not checked by dpkg");
+    }
+    if have("rpm") {
+        let info = out(Command::new("rpm").args(["-qip"]).arg(&rpm_file));
+        assert!(info.contains("Name        : hello") && info.contains("Version     : 0.1.0"), "{info}");
+        let list = out(Command::new("rpm").args(["-qlp"]).arg(&rpm_file));
+        assert!(list.contains("/usr/bin/hello"), "{list}");
+        let check = out(Command::new("rpm").args(["-K", "--nosignature"]).arg(&rpm_file));
+        println!("rpm -K: {check}");
+        assert!(!check.to_lowercase().contains("not ok"), "{check}");
+    } else {
+        println!("rpm not found: .rpm not checked by rpm");
+    }
+}
