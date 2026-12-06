@@ -67,6 +67,8 @@ jobs:
       - run: cargo test --locked --test commands -- --ignored --test-threads=1
       # Speed guard: a build with nothing changed stays far cheaper than the first; prints timings per platform.
       - run: cargo test --locked --test speed -- --ignored --nocapture --test-threads=1
+      # Shared libraries (.so/.dylib/.dll) built with the system compiler and loaded by a real program.
+      - run: cargo test --locked --test shared_libraries -- --ignored --nocapture --test-threads=1
       # Downloads zig from ziglang.org into a scratch cache and builds C and C++ projects with it (xz on Linux/macOS, zip on Windows).
       - run: cargo test --locked --test managed_compiler -- --ignored --nocapture --test-threads=1
 

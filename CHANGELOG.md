@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Shared libraries
+- `kind = "shared"` (or `cforge new --template library --lib-type shared`) builds `.so`, `.dylib` or `.dll` for the system it is built for (also with `--target`): position-independent code, a `@rpath` install name on macOS, shipped in `lib/` (DLLs in `bin/`) by `package` and `install`. A library that is shared is still linked statically when another project depends on it.
+
 ### Cross-compiling
 - `cforge build --target <triple>` builds for another system with the managed zig (`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-windows-gnu`, `aarch64-macos`, ...): one machine produces ELF, PE and Mach-O programs. Output is kept apart in `build/<triple>/<mode>/`; dependencies are built for the target too; `run`/`test`/`install` refuse `--target`. A test builds all four targets and checks each file's format.
 

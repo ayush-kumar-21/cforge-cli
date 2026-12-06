@@ -47,10 +47,12 @@ pub fn shipped(root: &Path, m: &Manifest, mode: Profile, plan: &Plan) -> Result<
         let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         files.push((root.join(&t.output), format!("bin/{file}"), true));
     }
-    if m.project.kind == Kind::Lib {
+    if matches!(m.project.kind, Kind::Lib | Kind::Shared) {
         for t in plan.targets.iter().filter(|t| !t.is_bin && !t.is_test) {
             let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-            files.push((root.join(&t.output), format!("lib/{file}"), false));
+            // Windows looks for a DLL next to the programs that use it.
+            let folder = if file.ends_with(".dll") { "bin" } else { "lib" };
+            files.push((root.join(&t.output), format!("{folder}/{file}"), file.ends_with(".dll")));
         }
     }
     if m.project.kind != Kind::Bin {
@@ -213,6 +215,7 @@ mod tests {
                 vec![t("demo", "build/release/demo", true, false), t("t", "build/release/tests/t", true, true)]
             }
             Kind::Lib => vec![t("demo", "build/release/libdemo.a", false, false)],
+            Kind::Shared => vec![t("demo", "build/release/libdemo.so", false, false)],
             Kind::HeaderOnly => vec![],
         };
         (root, m, Plan { steps: vec![], targets })
@@ -220,6 +223,17 @@ mod tests {
 
     fn rels(s: &Shipped) -> Vec<&str> {
         s.files.iter().map(|f| f.1.as_str()).collect()
+    }
+
+    #[test]
+    fn a_shared_library_ships_in_lib_and_a_dll_ships_next_to_programs() {
+        let (root, m, plan) = project("shared", Kind::Shared);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert_eq!(rels(&s), ["LICENSE", "README.md", "include/demo/d.h", "lib/libdemo.so"]);
+        let mut plan = plan;
+        plan.targets[0].output = PathBuf::from("build/release/demo.dll");
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert!(s.files.iter().any(|f| f.1 == "bin/demo.dll"), "{:?}", rels(&s));
     }
 
     #[test]

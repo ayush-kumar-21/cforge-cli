@@ -49,7 +49,7 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** shared libraries and system installers
+**Not here yet:** system installers
 (`.deb`, `.rpm`, `.msi`).
 
 ---
@@ -273,6 +273,18 @@ script directly from a clone of this repository: `./uninstall.sh` on
 macOS/Linux, `.\uninstall.ps1` on Windows.
 
 ---
+
+### Shared libraries
+
+```sh
+cforge new mylib --lang c --template library --lib-type shared   # or kind = "shared"
+cforge build        # build/debug/libmylib.so | libmylib.dylib | mylib.dll
+```
+
+`cforge package` and `install` put it in `lib/` (a Windows `.dll` goes in `bin/`
+next to the programs that load it). A project that depends on a shared library
+links it statically, the way cforge links every library. Its tests link the
+library's own objects, so they run without a library path.
 
 ### Building for another system
 

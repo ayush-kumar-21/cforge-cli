@@ -180,4 +180,18 @@ fn one_machine_builds_for_linux_windows_and_macos() {
     let again = run(&app, &cache, &["build", "--target", "x86_64-linux-gnu"]);
     assert!(text(&again).contains("0 step(s) run"), "{}", text(&again));
     assert!(!app.join("build/debug").exists(), "a cross build must not write the native folder");
+
+    // Shared libraries get each system's own name and format.
+    ok(&run(&base, &cache, &["new", "sl", "--lang", "c", "--template", "library", "--lib-type", "shared"]), "new sl");
+    let sl = base.join("sl");
+    for (target, file, want) in [
+        ("x86_64-linux-gnu", "libsl.so", b"\x7fELF".to_vec()),
+        ("x86_64-windows-gnu", "sl.dll", b"MZ".to_vec()),
+        ("aarch64-macos", "libsl.dylib", vec![0xcf, 0xfa, 0xed, 0xfe]),
+    ] {
+        ok(&run(&sl, &cache, &["build", "--target", target]), target);
+        let p = sl.join("build").join(target).join("debug").join(file);
+        let got = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        assert!(got.starts_with(&want), "{target}: {:?}", &got[..4]);
+    }
 }

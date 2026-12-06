@@ -167,6 +167,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              \x20\x20--lang <lang>      c or cpp (default: cpp)\n\
              \x20\x20--compiler zig[@v] pin the project to the managed compiler (see toolchain install)\n\
              \x20\x20--scope <scope>    shared (default) or isolated, with --compiler\n\
+             \x20\x20--lib-type <t>    static (default) or shared, with --template library\n\
              \x20\x20--std <value>      Language standard, e.g. c17 or c++20 (default: c17 / c++17)\n\
              \x20\x20--git            Also run 'git init' and write a .gitignore (skipped inside a repo)\n\
              \x20\x20--template <name>  A real starter program. One of:\n\
@@ -419,7 +420,14 @@ fn new_command(args: &[String]) {
     // terminal (a script, CI, --quiet, --dry-run) or on cancel.
     let lang = lang.or_else(|| templates::prompt_language().map(|l| project::parse_lang(&l))).unwrap_or(Lang::Cpp);
     let template = template.or_else(templates::prompt_template);
-    let kind = template.as_deref().map_or(Kind::Bin, templates::kind_for);
+    let mut kind = template.as_deref().map_or(Kind::Bin, templates::kind_for);
+    match (lib_type.as_deref(), kind) {
+        (Some("shared"), Kind::Lib) => kind = Kind::Shared,
+        (Some(_), k) if k != Kind::Lib => {
+            usage_error("--lib-type only applies to --template library");
+        }
+        _ => {}
+    }
     project::new_project(name, Some(lang), kind, flags::get().std.as_deref());
     if let Some(t) = template {
         templates::scaffold(&t, &project::current_project_name(), lang);

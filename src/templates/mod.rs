@@ -30,12 +30,10 @@ pub fn validate_template(name: &str) -> &'static str {
     })
 }
 
-/// `--lib-type static` still parses; shared libraries are not built yet.
+/// `--lib-type static|shared`: which kind of library a `library` template makes.
 pub fn validate_lib_type(kind: &str) {
-    match kind {
-        "static" => {}
-        "shared" => crate::usage_error("shared libraries are not supported yet; libraries are built static"),
-        other => crate::usage_error(&format!("unknown --lib-type '{other}' (expected: static)")),
+    if !matches!(kind, "static" | "shared") {
+        crate::usage_error(&format!("unknown --lib-type '{kind}' (expected: static|shared)"));
     }
 }
 

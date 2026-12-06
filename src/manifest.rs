@@ -31,6 +31,8 @@ impl Lang {
 pub enum Kind {
     Bin,
     Lib,
+    /// A shared library: `.so`, `.dylib` or `.dll`.
+    Shared,
     HeaderOnly,
 }
 

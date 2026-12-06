@@ -57,6 +57,19 @@ fn exe_suffix(target: Option<&str>) -> &'static str {
     }
 }
 
+/// File name of a shared library for the system being built for.
+fn shared_name(name: &str, target: Option<&str>) -> String {
+    let windows = target.map_or(cfg!(windows), |t| t.contains("windows"));
+    let mac = target.map_or(cfg!(target_os = "macos"), |t| t.contains("macos"));
+    if windows {
+        format!("{name}.dll")
+    } else if mac {
+        format!("lib{name}.dylib")
+    } else {
+        format!("lib{name}.so")
+    }
+}
+
 /// The compiler command for a cross build: zig, told which system to build for.
 pub fn cross_command(zig: &str, target: &str) -> String {
     format!("{zig} -target {target}")
@@ -196,8 +209,19 @@ impl Ctx {
     }
 
     fn link_as(&mut self, output: &Path, inputs: Vec<PathBuf>, test: bool) {
+        self.link_step(output, inputs, test, false)
+    }
+
+    fn link_step(&mut self, output: &Path, inputs: Vec<PathBuf>, test: bool, shared: bool) {
         // CFLAGS/CXXFLAGS go to the link too: -fsanitize, -pthread, -m32 need it.
         let mut argv = compiler_argv(&self.compiler);
+        if shared {
+            argv.push("-shared".into());
+            // A dylib otherwise remembers the path it was built at, and programs fail to load it elsewhere.
+            if let Some(file) = output.file_name().map(|f| f.to_string_lossy()).filter(|f| f.ends_with(".dylib")) {
+                argv.push(format!("-Wl,-install_name,@rpath/{file}"));
+            }
+        }
         argv.extend(self.extra.iter().cloned());
         argv.extend(inputs.iter().map(|i| i.to_string_lossy().into_owned()));
         argv.push("-o".into());
@@ -319,6 +343,10 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
     if kind != Kind::HeaderOnly && main_srcs.is_empty() {
         return Err(format!("no source files found in {}/", m.paths.src));
     }
+    // Code in a shared library must be position-independent (Windows DLLs always are).
+    if kind == Kind::Shared && !target.map_or(cfg!(windows), |t| t.contains("windows")) {
+        cx.extra.push("-fPIC".into());
+    }
     let main_objs: Vec<PathBuf> = main_srcs.iter().map(|s| cx.object(s)).collect();
     let archive = cx.mode_dir.join(format!("lib{name}.a"));
     match kind {
@@ -337,12 +365,19 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
                 is_bin: false,
             });
         }
+        Kind::Shared => {
+            let out = cx.mode_dir.join(shared_name(name, target));
+            cx.link_step(&out, main_objs.clone(), false, true);
+            targets.push(Target { name: name.clone(), output: out, is_test: false, is_bench: false, is_bin: false });
+        }
         Kind::HeaderOnly => {}
     }
 
     // What a test (or an extra program) links besides its own objects.
     let shared: Vec<PathBuf> = match kind {
         Kind::Lib => vec![archive.clone()],
+        // Tests link the library's own objects, so they run without a library path.
+        Kind::Shared => main_objs.clone(),
         Kind::Bin => main_srcs
             .iter()
             .zip(&main_objs)
@@ -374,6 +409,8 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object(f)).collect();
         if kind == Kind::Lib {
             inputs.push(archive.clone());
+        } else if kind == Kind::Shared {
+            inputs.extend(main_objs.iter().cloned());
         }
         let out = cx.mode_dir.join(format!("{pname}{exe}"));
         cx.link(&out, inputs);
@@ -452,6 +489,26 @@ pub fn split_flags(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shared_library_is_compiled_position_independent_and_linked_with_shared() {
+        let root = tree("shared", &["src/a.c"]);
+        let p = plan(&manifest(Lang::C, Kind::Shared), &root, &opts(Profile::Debug, false)).unwrap();
+        let compile = p.steps.iter().find(|s| s.kind == StepKind::Compile).unwrap();
+        let link = p.steps.iter().find(|s| s.kind == StepKind::Link).unwrap();
+        assert!(compile.argv.contains(&"-fPIC".to_string()) || cfg!(windows));
+        assert!(link.argv.contains(&"-shared".to_string()));
+        assert_eq!(count(&p, StepKind::Archive), 0);
+        assert!(!p.targets[0].is_bin);
+        assert_eq!(p.targets[0].output.file_name().unwrap().to_string_lossy(), super::shared_name("demo", None));
+    }
+
+    #[test]
+    fn shared_libraries_are_named_for_the_system_they_are_built_for() {
+        assert_eq!(super::shared_name("m", Some("x86_64-linux-gnu")), "libm.so");
+        assert_eq!(super::shared_name("m", Some("aarch64-macos")), "libm.dylib");
+        assert_eq!(super::shared_name("m", Some("x86_64-windows-gnu")), "m.dll");
+    }
+
     #[test]
     fn cross_builds_name_the_target_and_use_its_program_suffix() {
         assert_eq!(super::cross_command("\"/c/zig\" cc", "x86_64-linux-gnu"), "\"/c/zig\" cc -target x86_64-linux-gnu");
