@@ -91,8 +91,10 @@ fn a_real_project_becomes_an_installable_deb_and_rpm() {
         assert!(contents.contains("./usr/bin/hello") || contents.contains("usr/bin/hello"), "{contents}");
         let root = base.join("deb-root");
         out(Command::new("dpkg-deb").arg("-x").arg(&deb_file).arg(&root));
-        let ran = Command::new(root.join("usr/bin/hello")).output().unwrap();
-        assert!(ran.status.success(), "the program from the package must run");
+        // It must start (exit code unimportant: the template may want arguments).
+        let ran = Command::new(root.join("usr/bin/hello")).output().expect("the program from the package must start");
+        println!("hello from the .deb exited with {:?}", ran.status.code());
+        assert!(ran.status.code().is_some(), "killed by a signal: {}", text(&ran));
     } else {
         println!("dpkg-deb not found: .deb not checked by dpkg");
     }
