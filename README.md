@@ -285,14 +285,22 @@ cforge toolchain use zig                       # shared (default): one copy for 
 cforge toolchain use zig --scope isolated      # a private copy for this project
 cforge toolchain use zig --scope global        # back to the compiler on this machine
 cforge toolchain install zig@0.17.1            # just fetch it
+cforge new app --lang c --compiler zig         # a new project already on it
 ```
+
+On a machine with **no compiler at all**, cforge fetches zig the same way
+instead of running `sudo apt`/`brew`/`winget` (it falls back to those only if
+the download is impossible). A zig version cforge does not list yet can be
+installed with `--sha256 <hash from ziglang.org/download/index.json>`; a weekly
+workflow keeps the built-in list current by opening a pull request.
 
 The download is checked against a SHA-256 built into cforge, comes only from
 `ziglang.org`, and is unpacked with the same safe extraction as libraries. Both
 managed scopes live in cforge's cache, never inside your project, so a checkout
 cannot ship its own "compiler". `cforge.toml` records `managed = "zig@0.17.1"`
 and `scope`. Zig's C++ uses libc++, so a C++ library built with libstdc++ will
-not link against it; use the global scope for those.
+not link against it: `doctor` and the build say so, and `--scope global` is the
+way out.
 
 
 **Start with `cforge doctor`.** It checks the compiler and that it supports the

@@ -108,3 +108,24 @@ fn zig_installs_once_and_builds_c_and_cpp_projects() {
     ok(&run(&cpp, &cache, &["toolchain", "use", "zig", "--scope", "global"]), "scope global");
     assert!(!std::fs::read_to_string(cpp.join("cforge.toml")).unwrap().contains("managed"));
 }
+
+#[test]
+fn new_with_a_compiler_that_cannot_be_fetched_leaves_no_half_pinned_project() {
+    // --frozen forbids the download, so pinning must fail loudly, not write a pin to a compiler that is absent.
+    let base = scratch("newfrozen");
+    let cache = base.join("cache");
+    let out = run(&base, &cache, &["new", "p", "--lang", "c", "--compiler", "zig@0.17.1", "--frozen"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!cache.join("toolchains").exists(), "nothing may be fetched");
+}
+
+#[test]
+fn an_unlisted_version_is_refused_without_a_hash_and_scope_needs_a_compiler() {
+    let base = scratch("unlisted");
+    let cache = base.join("cache");
+    let out = run(&base, &cache, &["toolchain", "install", "zig@0.99.0"]);
+    let msg = text(&out);
+    assert!(!out.status.success() && msg.contains("--sha256"), "{msg}");
+    let out = run(&base, &cache, &["new", "q", "--scope", "isolated"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}

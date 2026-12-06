@@ -17,25 +17,10 @@
 //! SHA-256 of the archive, all compiled into cforge. The address is always
 //! `https://ziglang.org/...`; nothing about it comes from a project.
 use crate::manifest::{Lang, Toolchain};
+use crate::zig_table::TABLE;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_VERSION: &str = "0.17.1";
-
-/// `(version, platform, sha256 of the archive)`, from ziglang.org/download/index.json.
-const TABLE: &[(&str, &str, &str)] = &[
-    ("0.17.1", "aarch64-macos", "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"),
-    ("0.17.1", "x86_64-macos", "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7"),
-    ("0.17.1", "x86_64-linux", "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"),
-    ("0.17.1", "aarch64-linux", "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"),
-    ("0.17.1", "x86_64-windows", "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"),
-    ("0.17.1", "aarch64-windows", "4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15"),
-    ("0.16.0", "aarch64-macos", "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489"),
-    ("0.16.0", "x86_64-macos", "0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7"),
-    ("0.16.0", "x86_64-linux", "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"),
-    ("0.16.0", "aarch64-linux", "ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17"),
-    ("0.16.0", "x86_64-windows", "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"),
-    ("0.16.0", "aarch64-windows", "aee38316ee4111717900f45dd3130145c39289e105541d737eb8c5ed653c78ef"),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -61,19 +46,43 @@ pub fn scope_of(t: &Toolchain) -> Scope {
     }
 }
 
-/// `zig` or `zig@<version>`, as the version it names.
+/// `zig` or `zig@<major.minor.patch>`, as the version it names. Any version
+/// is accepted here; whether cforge can install it is `want_hash`'s question.
 pub fn parse_spec(spec: &str) -> Result<String, String> {
     let version = match spec.split_once('@') {
         None if spec == "zig" => DEFAULT_VERSION,
         Some(("zig", v)) => v,
-        _ => return Err(format!("{spec:?} is not a managed compiler; write zig or zig@<version>")),
+        _ => return Err(format!("{spec:?} is not a managed compiler; write zig or zig@<major.minor.patch>")),
     };
-    if TABLE.iter().any(|(v, _, _)| *v == version) {
-        return Ok(version.to_string());
+    let parts: Vec<&str> = version.split('.').collect();
+    let plain = parts.len() == 3
+        && parts.iter().all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()));
+    if !plain {
+        return Err(format!("{spec:?} is not a managed compiler; the version must look like 0.17.1"));
     }
-    let mut known: Vec<&str> = TABLE.iter().map(|(v, _, _)| *v).collect();
-    known.dedup();
-    Err(format!("zig {version} is not one this cforge knows; known versions: {}", known.join(", ")))
+    Ok(version.to_string())
+}
+
+/// The SHA-256 an archive must have: the one built into cforge, or for a
+/// version it does not list, the one the person gave with `--sha256` (their
+/// own decision to trust it, taken from ziglang.org's download index).
+fn want_hash(version: &str, platform: &str, given: Option<&str>) -> Result<String, String> {
+    let known = TABLE.iter().find(|(v, p, _)| *v == version && *p == platform).map(|(_, _, h)| *h);
+    let given = match given {
+        None => None,
+        Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => Some(h.to_ascii_lowercase()),
+        Some(_) => return Err("--sha256 must be 64 hex characters".into()),
+    };
+    match (known, given) {
+        (Some(k), Some(g)) if k != g => Err(format!(
+            "--sha256 does not match the checksum built into cforge for zig {version} on {platform}; a release never changes, so one of them is wrong (cforge's comes from ziglang.org's index)"
+        )),
+        (Some(k), _) => Ok(k.to_string()),
+        (None, Some(g)) => Ok(g),
+        (None, None) => Err(format!(
+            "zig {version} is not one this cforge lists. To install it anyway, give the SHA-256 of the {platform} archive from https://ziglang.org/download/index.json: cforge toolchain install zig@{version} --sha256 <hex>"
+        )),
+    }
 }
 
 /// The platform part of a zig download name, such as `aarch64-macos`.
@@ -88,14 +97,6 @@ pub fn platform_key() -> Result<String, String> {
         a @ ("x86_64" | "aarch64") => Ok(format!("{a}-{os}")),
         other => Err(format!("there is no managed compiler for {other} processors; use the system compiler")),
     }
-}
-
-fn expected_hash(version: &str, platform: &str) -> Result<&'static str, String> {
-    TABLE
-        .iter()
-        .find(|(v, p, _)| *v == version && *p == platform)
-        .map(|(_, _, h)| *h)
-        .ok_or_else(|| format!("zig {version} has no download for {platform}"))
 }
 
 fn url(version: &str, platform: &str) -> String {
@@ -149,9 +150,9 @@ pub fn installed(version: &str, scope: Scope) -> bool {
 
 /// Downloads and installs zig `version` unless it is there already; returns
 /// the program. Refuses when the network is forbidden (`--frozen`).
-pub fn install(version: &str, scope: Scope) -> Result<PathBuf, String> {
+pub fn install(version: &str, scope: Scope, sha256: Option<&str>) -> Result<PathBuf, String> {
     let platform = platform_key()?;
-    let want = expected_hash(version, &platform)?;
+    let want = want_hash(version, &platform, sha256)?;
     if installed(version, scope) {
         return Ok(binary(version, scope));
     }
@@ -166,10 +167,18 @@ pub fn install(version: &str, scope: Scope) -> Result<PathBuf, String> {
     if installed(version, scope) {
         return Ok(binary(version, scope)); // another cforge finished while this one waited
     }
+    // With the lock held, a partial folder for this version belongs to a run that was killed.
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&format!("zig-{version}.partial-")) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
     crate::platform::status(&format!("Downloading zig {version} for {platform} (about 55-100 MB) from ziglang.org"));
     let bytes = crate::deps::fetch::download(&url(version, &platform), false)?;
     crate::platform::status("Unpacking");
-    unpack_verified(&base, &dir(version, scope), version, want, bytes)?;
+    unpack_verified(&base, &dir(version, scope), version, &want, bytes)?;
     let bin = binary(version, scope);
     let ran = crate::platform::run_capture(&bin.to_string_lossy(), &["version"]);
     if ran.as_deref().map(str::trim) != Some(version) {
@@ -192,7 +201,7 @@ fn unpack_verified(base: &Path, target: &Path, version: &str, want: &str, bytes:
     }
     let partial = base.join(format!("zig-{version}.partial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&partial);
-    crate::deps::archive::extract(&bytes, &partial)?;
+    crate::deps::archive::extract_with(&bytes, &partial, &crate::deps::archive::TOOLCHAIN_LIMITS)?;
     drop(bytes);
     let finish = || -> Result<(), String> {
         if !partial.join(program_name()).is_file() {
@@ -224,11 +233,44 @@ pub fn compiler_command(lang: Lang, version: &str, scope: Scope) -> Result<Strin
     Ok(format!("\"{}\" {sub}", binary(version, scope).display()))
 }
 
+/// The default managed compiler (shared copy) for a machine with no compiler of its own.
+pub fn default_command(lang: Lang) -> Option<String> {
+    compiler_command(lang, DEFAULT_VERSION, Scope::Shared).ok()
+}
+
 /// The managed compiler a manifest asks for, if it asks for one: the command,
 /// or why it cannot be had yet (not installed).
 pub fn command_for(m: &crate::manifest::Manifest) -> Option<Result<String, String>> {
     let spec = m.toolchain.managed.as_ref()?;
     Some(parse_spec(spec).and_then(|v| compiler_command(m.project.language, &v, scope_of(&m.toolchain))))
+}
+
+/// Why a link under the managed zig failed, when it is the usual reason: zig's
+/// C++ library is libc++, and a library built with the GNU one (libstdc++)
+/// has symbols libc++ does not provide.
+pub fn link_hint(linker_output: &str) -> Option<&'static str> {
+    let gnu = ["__cxx11", "GLIBCXX", "libstdc++"].iter().any(|m| linker_output.contains(m));
+    gnu.then_some(
+        "that library was built with libstdc++, but the managed compiler (zig) uses libc++. Libraries cforge \
+         builds itself (cforge add) use the same compiler and are fine; for a prebuilt one, run \
+         `cforge toolchain use zig --scope global` to build with the compiler on this machine",
+    )
+}
+
+/// A note for a C++ project on the managed compiler that links a system
+/// library: those are built by someone else, usually with libstdc++.
+pub fn system_library_warning(m: &crate::manifest::Manifest) -> Option<String> {
+    if m.toolchain.managed.is_none() || m.project.language != Lang::Cpp {
+        return None;
+    }
+    let deps = m.dependencies().unwrap_or_default().into_iter().chain(m.dev_dependencies().unwrap_or_default());
+    let system: Vec<String> = deps.filter(|d| d.source == crate::manifest::Source::System).map(|d| d.name).collect();
+    (!system.is_empty()).then(|| {
+        format!(
+            "{} come(s) from the system, built by someone else with another C++ library (usually libstdc++), while the managed compiler (zig) uses libc++. C libraries are fine; if a C++ one fails to link, use `cforge toolchain use zig --scope global`",
+            system.join(", ")
+        )
+    })
 }
 
 /// Removes an installed copy; false if there was none.
@@ -268,7 +310,7 @@ mod tests {
             for p in
                 ["aarch64-macos", "x86_64-macos", "x86_64-linux", "aarch64-linux", "x86_64-windows", "aarch64-windows"]
             {
-                let h = expected_hash(v, p).unwrap();
+                let h = want_hash(v, p, None).unwrap();
                 assert!(h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()), "{v} {p}");
             }
         }
@@ -292,7 +334,19 @@ mod tests {
     fn specs_name_zig_with_an_optional_known_version() {
         assert_eq!(parse_spec("zig").unwrap(), DEFAULT_VERSION);
         assert_eq!(parse_spec("zig@0.16.0").unwrap(), "0.16.0");
-        for bad in ["gcc", "zig@9.9.9", "zig@", "clang@0.16.0", "../zig", "zig@0.16.0 --evil"] {
+        assert_eq!(parse_spec("zig@0.99.1").unwrap(), "0.99.1", "any version parses; installing is a separate check");
+        for bad in [
+            "gcc",
+            "zig@",
+            "zig@1.2",
+            "zig@1.2.3.4",
+            "zig@a.b.c",
+            "zig@../x",
+            "zig@0.16.0 --evil",
+            "clang@0.16.0",
+            "../zig",
+            "zig@-1.0.0",
+        ] {
             assert!(parse_spec(bad).is_err(), "{bad}");
         }
     }
@@ -362,6 +416,50 @@ mod tests {
         assert!(target.join(program_name()).is_file() && target.join(".cforge-ok").is_file());
         assert!(!target.join("leftover").exists() && target.join("lib/note.txt").is_file());
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "only the finished folder remains");
+    }
+
+    #[test]
+    fn a_libstdcxx_link_failure_gets_an_explanation_and_other_failures_do_not() {
+        let gnu = "Undefined symbols: std::__cxx11::basic_string<char>::_M_create(unsigned long&)";
+        assert!(link_hint(gnu).unwrap().contains("--scope global"));
+        assert!(link_hint("undefined reference to `GLIBCXX_3.4.21'").is_some());
+        assert!(link_hint("undefined symbol: my_function").is_none());
+        assert!(link_hint("").is_none());
+    }
+
+    #[test]
+    fn only_a_managed_cpp_project_with_system_libraries_is_warned() {
+        use crate::manifest::{Dependency, Kind, Manifest, Source};
+        let sys = Dependency { name: "boost".into(), source: Source::System, build: None };
+        let mut m = Manifest::new("demo", Lang::Cpp, Kind::Bin, None);
+        m.add_dependency(false, &sys);
+        assert!(system_library_warning(&m).is_none(), "not managed: nothing to warn about");
+        m.toolchain.managed = Some("zig".into());
+        let w = system_library_warning(&m).unwrap();
+        assert!(w.contains("boost") && w.contains("--scope global"), "{w}");
+        let mut c = Manifest::new("demo", Lang::C, Kind::Bin, None);
+        c.add_dependency(false, &sys);
+        c.toolchain.managed = Some("zig".into());
+        assert!(system_library_warning(&c).is_none(), "C libraries have no such problem");
+        let mut none = Manifest::new("demo", Lang::Cpp, Kind::Bin, None);
+        none.toolchain.managed = Some("zig".into());
+        assert!(system_library_warning(&none).is_none());
+    }
+
+    #[test]
+    fn an_unlisted_version_needs_the_callers_own_hash_and_a_listed_one_cannot_be_overridden() {
+        let p = "aarch64-macos";
+        let e = want_hash("0.99.0", p, None).unwrap_err();
+        assert!(e.contains("--sha256 <hex>") && e.contains("index.json"), "{e}");
+        let mine = "AB".repeat(32);
+        assert_eq!(want_hash("0.99.0", p, Some(&mine)).unwrap(), mine.to_ascii_lowercase());
+        for bad in ["", "abc", &"g".repeat(64), &"a".repeat(63)] {
+            assert!(want_hash("0.99.0", p, Some(bad)).is_err(), "{bad}");
+        }
+        let listed = want_hash("0.17.1", p, None).unwrap();
+        assert_eq!(want_hash("0.17.1", p, Some(&listed)).unwrap(), listed);
+        let e = want_hash("0.17.1", p, Some(&"0".repeat(64))).unwrap_err();
+        assert!(e.contains("does not match the checksum built into cforge"), "{e}");
     }
 
     #[test]

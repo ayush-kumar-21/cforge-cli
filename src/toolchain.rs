@@ -101,7 +101,10 @@ pub fn ensure_compiler_selected() {
     if let Ok(m) = manifest::load(Path::new(".")) {
         if let Some(spec) = &m.toolchain.managed {
             let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
-            crate::zig::install(&version, crate::zig::scope_of(&m.toolchain)).unwrap_or_else(|e| fail(&e));
+            crate::zig::install(&version, crate::zig::scope_of(&m.toolchain), None).unwrap_or_else(|e| fail(&e));
+            if let Some(w) = crate::zig::system_library_warning(&m) {
+                eprintln!("{} {w}", color::yellow("note:"));
+            }
             return;
         }
     }
@@ -258,20 +261,20 @@ fn managed_scope(scope: Option<&str>) -> crate::zig::Scope {
 }
 
 /// `cforge toolchain install zig[@version] [--scope shared|isolated]`.
-pub fn install_managed(spec: &str, scope: Option<&str>) {
+pub fn install_managed(spec: &str, scope: Option<&str>, sha256: Option<&str>) {
     let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
     let scope = managed_scope(scope);
     if crate::flags::get().dry_run {
         println!("+ install zig {version} ({})", scope.as_str());
         return;
     }
-    crate::zig::install(&version, scope).unwrap_or_else(|e| fail(&e));
+    crate::zig::install(&version, scope, sha256).unwrap_or_else(|e| fail(&e));
 }
 
 /// `cforge toolchain use zig[@version] [--scope shared|isolated|global]`:
 /// the project's compiler becomes the one cforge manages. `global` (or
 /// `system`) goes back to the system compiler.
-pub fn use_managed(spec: &str, scope: Option<&str>) {
+pub fn use_managed(spec: &str, scope: Option<&str>, sha256: Option<&str>) {
     if spec == "system" || scope == Some("global") {
         return default_toolchain();
     }
@@ -282,7 +285,7 @@ pub fn use_managed(spec: &str, scope: Option<&str>) {
         println!("+ use zig {version} ({}) for this project", scope.as_str());
         return;
     }
-    crate::zig::install(&version, scope).unwrap_or_else(|e| fail(&e));
+    crate::zig::install(&version, scope, sha256).unwrap_or_else(|e| fail(&e));
     m.toolchain = manifest::Toolchain {
         managed: Some(format!("zig@{version}")),
         scope: Some(scope.as_str().to_string()),

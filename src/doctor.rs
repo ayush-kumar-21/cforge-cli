@@ -165,6 +165,9 @@ pub fn run() {
     let lang = project.as_ref().map(|(l, _)| *l);
     let mut problems = 0;
     let managed = manifest::load(Path::new(".")).ok().and_then(|m| crate::zig::command_for(&m));
+    if let Some(w) = manifest::load(Path::new(".")).ok().and_then(|m| crate::zig::system_library_warning(&m)) {
+        println!("zig: {} ({w})", yellow("warning"));
+    }
     if let Some(found) = &managed {
         // The project builds with zig, so the system compilers do not matter.
         match found {

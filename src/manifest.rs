@@ -713,7 +713,8 @@ mod tests {
     fn a_bad_managed_setting_is_refused_with_the_reason() {
         for (toml, why) in [
             ("managed = \"gcc\"", "not a managed compiler"),
-            ("managed = \"zig@9.9.9\"", "not one this cforge knows"),
+            ("managed = \"zig@9.9\"", "must look like"),
+            ("managed = \"zig@../x\"", "must look like"),
             ("managed = \"zig\"\nscope = \"global\"", "shared"),
             ("managed = \"zig\"\nscope = \"/tmp/x\"", "shared"),
             ("scope = \"shared\"", "only applies together with managed"),

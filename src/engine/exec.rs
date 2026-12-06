@@ -56,6 +56,11 @@ fn run_step(root: &Path, step: &Step, quiet: bool, print: &Mutex<()>) -> bool {
     }
     if !out.status.success() {
         eprintln!("error: failed to build {}", step.output.display());
+        if step.kind == StepKind::Link && crate::zig::is_zig(&step.argv[0]) {
+            if let Some(hint) = crate::zig::link_hint(&String::from_utf8_lossy(&out.stderr)) {
+                eprintln!("hint: {hint}");
+            }
+        }
     }
     out.status.success()
 }

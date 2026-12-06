@@ -6,9 +6,16 @@ use std::path::Path;
 pub struct Limits {
     pub max_bytes: u64,
     pub max_entries: usize,
+    /// Whether an `.xz` file is accepted. Off for libraries: only the compiler
+    /// download, which is checked against a built-in hash before anything is
+    /// decoded, may reach the xz decoder.
+    pub allow_xz: bool,
 }
 
-pub const LIMITS: Limits = Limits { max_bytes: 1 << 30, max_entries: 100_000 };
+pub const LIMITS: Limits = Limits { max_bytes: 1 << 30, max_entries: 100_000, allow_xz: false };
+
+/// For the managed compiler's archive.
+pub const TOOLCHAIN_LIMITS: Limits = Limits { max_bytes: 1 << 30, max_entries: 100_000, allow_xz: true };
 
 /// Extracts into `dest`, which must not exist yet. On any error `dest` is removed again.
 pub fn extract(bytes: &[u8], dest: &Path) -> Result<(), String> {
@@ -19,23 +26,39 @@ pub fn extract_with(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), St
     if dest.exists() {
         return Err(format!("{} already exists", dest.display()));
     }
-    // Before anything is created, so a refusal leaves nothing behind. An .xz file is unpacked to a plain tar once, then read twice like the rest.
-    let plain;
-    let bytes = if bytes.starts_with(&XZ_MAGIC) {
-        plain = unxz(bytes, limits.max_bytes.saturating_add(limits.max_entries as u64 * 1024))?;
-        &plain[..]
-    } else {
-        bytes
-    };
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    std::fs::create_dir(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let result = extract_into(bytes, dest, limits);
+    // An .xz file is unpacked to a plain tar on disk once (not into memory: it
+    // is hundreds of MB), then read twice like the rest. Done before `dest`
+    // exists, so a refusal leaves nothing behind.
+    let tar_file = if bytes.starts_with(&XZ_MAGIC) {
+        if !limits.allow_xz {
+            return Err("this archive is .tar.xz, which is only accepted for cforge's own compiler download".into());
+        }
+        Some(unxz_to_file(bytes, dest, limits.max_bytes.saturating_add(limits.max_entries as u64 * 1024))?)
+    } else {
+        None
+    };
+    let source = tar_file.as_deref().map_or(Source::Mem(bytes), Source::TarFile);
+    let result = std::fs::create_dir(dest)
+        .map_err(|e| format!("{}: {e}", dest.display()))
+        .and_then(|()| extract_into(source, dest, limits));
+    if let Some(f) = &tar_file {
+        let _ = std::fs::remove_file(f);
+    }
     if result.is_err() {
         let _ = std::fs::remove_dir_all(dest);
     }
     result
+}
+
+/// Where the archive's entries are read from.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Mem(&'a [u8]),
+    /// A plain tar written by `unxz_to_file`.
+    TarFile(&'a Path),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -52,47 +75,64 @@ type Visit<'a> = &'a mut dyn FnMut(&str, Kind, bool, &mut dyn Read) -> Result<()
 
 const XZ_MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0];
 
-/// A writer that refuses to hold more than `left` bytes: a small .xz file can
+/// A writer that refuses to take more than `left` bytes: a small .xz file can
 /// expand without limit, so what comes out is bounded as it is written.
-struct Capped<'a> {
-    out: &'a mut Vec<u8>,
+struct Capped<W: std::io::Write> {
+    out: W,
     left: u64,
 }
 
-impl std::io::Write for Capped<'_> {
+impl<W: std::io::Write> std::io::Write for Capped<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.len() as u64 > self.left {
             return Err(std::io::Error::other("the archive expands to more than the allowed size"));
         }
         self.left -= buf.len() as u64;
-        self.out.extend_from_slice(buf);
+        self.out.write_all(buf)?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.out.flush()
     }
 }
 
-fn unxz(bytes: &[u8], cap: u64) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    lzma_rs::xz_decompress(&mut &bytes[..], &mut Capped { out: &mut out, left: cap })
-        .map_err(|e| format!("bad archive: {e}"))?;
-    Ok(out)
+/// Decodes `bytes` into a new file beside `dest`; returns its path. The file
+/// is removed again if decoding fails.
+fn unxz_to_file(bytes: &[u8], dest: &Path, cap: u64) -> Result<std::path::PathBuf, String> {
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = dest.with_file_name(format!("{name}.tar-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = Capped { out: std::io::BufWriter::with_capacity(1 << 20, file), left: cap };
+    let done = lzma_rs::xz_decompress(&mut &bytes[..], &mut out)
+        .map_err(|e| format!("bad archive: {e}"))
+        .and_then(|()| std::io::Write::flush(&mut out).map_err(|e| format!("{}: {e}", path.display())));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
 }
 
-fn walk(bytes: &[u8], limits: &Limits, visit: Visit) -> Result<(), String> {
+fn walk(source: Source, limits: &Limits, visit: Visit) -> Result<(), String> {
     // Everything that comes out of a decompressor is bounded, including data
     // that is skipped rather than extracted (headers, padding, ignored entries).
     let cap = limits.max_bytes.saturating_add(limits.max_entries as u64 * 1024).saturating_add(1 << 20);
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        walk_tar(flate2::read::GzDecoder::new(bytes).take(cap), visit)
-    } else if bytes.starts_with(b"PK") {
-        walk_zip(bytes, visit)
-    } else if bytes.get(257..262) == Some(b"ustar".as_slice()) {
-        walk_tar(bytes.take(cap), visit) // an .xz file, already unpacked
-    } else {
-        Err("the download is not a .tar.gz, .tar.xz or .zip archive".into())
+    match source {
+        Source::TarFile(path) => {
+            let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            walk_tar(std::io::BufReader::new(f).take(cap), visit)
+        }
+        Source::Mem(bytes) if bytes.starts_with(&[0x1f, 0x8b]) => {
+            walk_tar(flate2::read::GzDecoder::new(bytes).take(cap), visit)
+        }
+        Source::Mem(bytes) if bytes.starts_with(b"PK") => walk_zip(bytes, visit),
+        Source::Mem(_) => Err("the download is not a .tar.gz or .zip archive".into()),
     }
 }
 
@@ -168,13 +208,13 @@ fn clean(name: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn extract_into(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), String> {
+fn extract_into(source: Source, dest: &Path, limits: &Limits) -> Result<(), String> {
     // Pass 1: look at every name before writing anything.
     let mut firsts: Vec<String> = Vec::new();
     let mut deeper = false;
     let mut seen = std::collections::HashSet::new();
     let mut count = 0usize;
-    walk(bytes, limits, &mut |name, kind, _, _| {
+    walk(source, limits, &mut |name, kind, _, _| {
         // Every entry counts, metadata included.
         count += 1;
         if count > limits.max_entries {
@@ -200,7 +240,7 @@ fn extract_into(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), String
 
     // Pass 2: write, counting the bytes that really come out.
     let mut written = 0u64;
-    walk(bytes, limits, &mut |name, kind, exec, reader| {
+    walk(source, limits, &mut |name, kind, exec, reader| {
         if kind == Kind::Skip {
             return Ok(());
         }
@@ -255,7 +295,7 @@ mod tests {
     #[test]
     fn a_tar_xz_is_extracted_with_its_top_folder_stripped() {
         let d = temp("xz").join("out");
-        extract(include_bytes!("testdata/small.tar.xz"), &d).unwrap();
+        extract_with(include_bytes!("testdata/small.tar.xz"), &d, &TOOLCHAIN_LIMITS).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("lib/a.txt")).unwrap(), "hello xz");
         #[cfg(unix)]
         {
@@ -265,13 +305,23 @@ mod tests {
     }
 
     #[test]
+    fn xz_is_refused_unless_the_caller_is_the_compiler_download() {
+        let d = temp("xzoff").join("out");
+        let e = extract(include_bytes!("testdata/small.tar.xz"), &d).unwrap_err();
+        assert!(e.contains("only accepted for cforge's own compiler"), "{e}");
+        assert!(!d.exists());
+    }
+
+    #[test]
     fn a_small_xz_that_expands_hugely_is_refused_and_leaves_nothing() {
         // 1.4 KB on disk, 8 MB of zeros once unpacked.
         let d = temp("xzbomb").join("out");
-        let tight = Limits { max_bytes: 1 << 20, max_entries: 100 };
+        let tight = Limits { max_bytes: 1 << 20, max_entries: 100, allow_xz: true };
         let e = extract_with(include_bytes!("testdata/bomb.tar.xz"), &d, &tight).unwrap_err();
         assert!(e.contains("expands to more than") || e.contains("bad archive"), "{e}");
         assert!(!d.exists());
+        let left: Vec<_> = std::fs::read_dir(d.parent().unwrap()).unwrap().flatten().collect();
+        assert!(left.is_empty(), "the temporary decoded file must be removed: {left:?}");
     }
 
     #[test]
@@ -279,7 +329,7 @@ mod tests {
         let mut bad = include_bytes!("testdata/small.tar.xz").to_vec();
         let n = bad.len();
         bad[n / 2] ^= 0xff;
-        assert!(extract(&bad, &temp("xzbad").join("out")).is_err());
+        assert!(extract_with(&bad, &temp("xzbad").join("out"), &TOOLCHAIN_LIMITS).is_err());
     }
 
     enum E<'a> {
@@ -399,10 +449,10 @@ mod tests {
     fn refuses_more_than_the_entry_and_size_limits() {
         let a = tar_gz(&[E::File("a", b"1"), E::File("b", b"2"), E::File("c", b"3")]);
         let base = temp("limits");
-        let e = extract_with(&a, &base.join("o1"), &Limits { max_bytes: 1 << 20, max_entries: 2 });
+        let e = extract_with(&a, &base.join("o1"), &Limits { max_bytes: 1 << 20, max_entries: 2, allow_xz: false });
         assert!(e.is_err() && !base.join("o1").exists());
         let big = tar_gz(&[E::File("a", &[b'x'; 5000])]);
-        let e = extract_with(&big, &base.join("o2"), &Limits { max_bytes: 1000, max_entries: 10 });
+        let e = extract_with(&big, &base.join("o2"), &Limits { max_bytes: 1000, max_entries: 10, allow_xz: false });
         assert!(e.is_err() && !base.join("o2").exists());
     }
 
@@ -430,7 +480,7 @@ mod tests {
     fn metadata_entries_count_toward_the_entry_limit() {
         let base = temp("meta");
         let a = global_headers(5, 0);
-        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1 << 20, max_entries: 3 });
+        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1 << 20, max_entries: 3, allow_xz: false });
         assert!(e.is_err() && !base.join("o").exists(), "{e:?}");
     }
 
@@ -438,7 +488,7 @@ mod tests {
     fn data_that_is_never_extracted_still_counts_toward_the_size_limit() {
         let base = temp("skipbomb");
         let a = global_headers(1, 2_000_000);
-        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1000, max_entries: 10 });
+        let e = extract_with(&a, &base.join("o"), &Limits { max_bytes: 1000, max_entries: 10, allow_xz: false });
         assert!(e.is_err() && !base.join("o").exists(), "{e:?}");
     }
 

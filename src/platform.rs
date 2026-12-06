@@ -1,3 +1,4 @@
+use crate::manifest::Lang;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -46,6 +47,12 @@ pub fn pick_compiler(os: Os, env: Option<&str>, lookup: &dyn Fn(&str) -> Option<
 fn selected_compiler(lang: &str, env_var: &str, gnu: &str, llvm: &str, generic: &str) -> String {
     if let Some(family) = crate::toolchain::compiler_for(lang) {
         return crate::toolchain::resolve_binary(lang, &family);
+    }
+    // A machine with no compiler of its own uses the managed one `ensure_compiler` fetched.
+    if std::env::var_os(env_var).is_none() && !system_compiler_exists() {
+        if let Some(zig) = crate::zig::default_command(if lang == "c" { Lang::C } else { Lang::Cpp }) {
+            return zig;
+        }
     }
     let lookup = |family: &str| match family {
         // Skips a "gcc" that is really Clang, as on macOS.
@@ -283,10 +290,12 @@ pub fn compiler_version(command: &str) -> Option<String> {
 /// the machine has a default one anyway (a pin like "msvc" names something
 /// that isn't on PATH, and that must never trigger an install).
 fn compiler_present() -> bool {
-    let (gnu, llvm) = ("gcc", "clang");
-    has_compiler(&c_compiler())
-        || [gnu, llvm].iter().any(|c| command_exists(c))
-        || (os() != Os::Windows && command_exists("cc"))
+    has_compiler(&c_compiler()) || system_compiler_exists()
+}
+
+/// Whether the machine has a compiler of its own (not cforge's managed one).
+fn system_compiler_exists() -> bool {
+    ["gcc", "clang"].iter().any(|c| command_exists(c)) || (os() != Os::Windows && command_exists("cc"))
 }
 
 /// Probes whether `compiler -std=<flag> -x <lang> -E -` accepts an empty
@@ -459,6 +468,20 @@ pub fn wait_for_xcode_clt() {
 pub fn ensure_compiler() {
     if compiler_present() {
         return;
+    }
+    // No compiler anywhere: fetch the managed one (a checksummed download, no
+    // sudo, no package manager). Only when that cannot be done does cforge fall
+    // back to installing a system compiler.
+    if !crate::flags::get().dry_run {
+        println!("No C/C++ compiler found; installing the managed compiler (zig {})...", crate::zig::DEFAULT_VERSION);
+        match crate::zig::install(crate::zig::DEFAULT_VERSION, crate::zig::Scope::Shared, None) {
+            Ok(_) => return,
+            Err(e) if crate::flags::get().frozen => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+            Err(e) => eprintln!("Could not install the managed compiler ({e}); trying the system package manager."),
+        }
     }
     match os() {
         Os::Macos => {
