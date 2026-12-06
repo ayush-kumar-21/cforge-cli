@@ -164,10 +164,30 @@ pub fn run() {
     let cxx_pin = pin(Lang::Cpp, "c++");
     let lang = project.as_ref().map(|(l, _)| *l);
     let mut problems = 0;
-    if check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::C) {
+    let managed = manifest::load(Path::new(".")).ok().and_then(|m| crate::zig::command_for(&m));
+    if let Some(found) = &managed {
+        // The project builds with zig, so the system compilers do not matter.
+        match found {
+            Ok(cmd) => {
+                let probe = project.as_ref().map(|(_, s)| s.as_str());
+                let lang = project.as_ref().map(|(l, _)| *l).unwrap_or(Lang::C);
+                let pinned = probe.map(|s| (s, if lang == Lang::C { "c" } else { "c++" }));
+                if check("zig", cmd, pinned) {
+                    problems += 1;
+                }
+            }
+            Err(e) => {
+                println!("zig: {} ({e})", red("missing"));
+                problems += 1;
+            }
+        }
+    } else if check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::C)
+    {
         problems += 1;
     }
-    if check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::Cpp)
+    if managed.is_none()
+        && check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l)))
+        && needs_compiler(lang, Lang::Cpp)
     {
         problems += 1;
     }
@@ -177,7 +197,9 @@ pub fn run() {
         }
     }
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    for f in checks(&root, &Cache::standard(), &crate::install::default_prefix(), &Env::real()) {
+    // zig brings its own archiver.
+    let env = Env { has_ar: managed.is_some() || Env::real().has_ar, ..Env::real() };
+    for f in checks(&root, &Cache::standard(), &crate::install::default_prefix(), &env) {
         let (tag, color): (&str, fn(&str) -> String) = match f.level {
             Level::Ok => ("ok", green),
             Level::Warn => ("warning", yellow),

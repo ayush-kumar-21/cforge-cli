@@ -252,10 +252,15 @@ pub fn detect_compilers() -> Vec<DetectedCompiler> {
 
 /// Splits a compiler setting into program and leading arguments: $CC may be
 /// a command line such as "ccache clang". An existing file is taken whole, so
-/// paths with spaces survive.
+/// paths with spaces survive, and so does a quoted program.
 pub fn command_parts(command: &str) -> (&str, Vec<&str>) {
     if std::path::Path::new(command).is_file() {
         return (command, Vec::new());
+    }
+    // A program in quotes is one word however many spaces its path has:
+    // `"/some folder/zig" cc`.
+    if let Some((program, rest)) = command.strip_prefix('"').and_then(|c| c.split_once('"')) {
+        return (program, rest.split_whitespace().collect());
     }
     let mut words = command.split_whitespace();
     (words.next().unwrap_or(command), words.collect())
@@ -540,6 +545,18 @@ pub fn in_scratch_dir<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_program_is_one_word_however_many_spaces_its_path_has() {
+        assert_eq!(command_parts("\"/Users/first last/zig\" cc"), ("/Users/first last/zig", vec!["cc"]));
+        assert_eq!(
+            command_parts("\"C:\\Program Files\\zig.exe\" c++ -x"),
+            ("C:\\Program Files\\zig.exe", vec!["c++", "-x"])
+        );
+        // Unquoted command lines still split on whitespace, as before.
+        assert_eq!(command_parts("ccache clang"), ("ccache", vec!["clang"]));
+        assert_eq!(command_parts("\"unterminated cc"), ("\"unterminated", vec!["cc"]));
+    }
 
     fn pick(os: Os, env: Option<&str>, installed: &[(&str, &str)]) -> String {
         let lookup = |family: &str| installed.iter().find(|(f, _)| *f == family).map(|(_, bin)| bin.to_string());

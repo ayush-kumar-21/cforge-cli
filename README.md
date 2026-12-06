@@ -127,7 +127,7 @@ language = "cpp"        # c | cpp
 standard = "c++17"
 kind = "bin"            # bin | lib | header-only
 
-[toolchain]             # optional compiler pin: c = "gcc", cxx = "clang++"
+[toolchain]             # optional: c = "gcc", cxx = "clang++", or managed = "zig@0.17.1"
 
 [paths]                 # the defaults; change a folder name here
 src = "src"
@@ -165,6 +165,7 @@ How a project is built:
 | `cforge clean [--all]` | Remove this mode's output (`--all`: every mode) |
 | `cforge std <value>` | Set the language standard |
 | `cforge toolchain use <lang> <compiler>` | Pin the compiler for this project |
+| `cforge toolchain use zig [--scope shared\|isolated\|global]` | Build with a compiler cforge downloads itself (see below) |
 | `cforge doctor` | Check the compiler, tools and the project |
 | `cforge info` | Show the project |
 
@@ -272,7 +273,27 @@ macOS/Linux, `.\uninstall.ps1` on Windows.
 
 ---
 
-## Troubleshooting
+### A compiler cforge manages
+
+By default cforge uses the compiler on your machine (installing one through
+your package manager if there is none). For a build that does not depend on
+the machine, let cforge download **zig**, a complete C and C++ compiler with its
+own C library, C++ library and linker: no `sudo`, no package manager, no Xcode.
+
+```sh
+cforge toolchain use zig                       # shared (default): one copy for every project
+cforge toolchain use zig --scope isolated      # a private copy for this project
+cforge toolchain use zig --scope global        # back to the compiler on this machine
+cforge toolchain install zig@0.17.1            # just fetch it
+```
+
+The download is checked against a SHA-256 built into cforge, comes only from
+`ziglang.org`, and is unpacked with the same safe extraction as libraries. Both
+managed scopes live in cforge's cache, never inside your project, so a checkout
+cannot ship its own "compiler". `cforge.toml` records `managed = "zig@0.17.1"`
+and `scope`. Zig's C++ uses libc++, so a C++ library built with libstdc++ will
+not link against it; use the global scope for those.
+
 
 **Start with `cforge doctor`.** It checks the compiler and that it supports the
 project's standard.

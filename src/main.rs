@@ -21,6 +21,7 @@ mod templates;
 mod toolchain;
 mod version;
 mod watch;
+mod zig;
 
 use manifest::{Kind, Lang};
 use platform::os;
@@ -220,11 +221,18 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("doctor", _) => Some("Usage: cforge doctor\n\nChecks the compiler and that it supports the project's standard."),
         ("toolchain", Some("install")) => Some(
             "Usage: cforge toolchain install <lang> [--compiler <name>] [--version <v>]\n\n\
-             Installs a compiler for <lang> (c|cpp). --compiler: gcc|clang|mingw.",
+             Installs a compiler for <lang> (c|cpp). --compiler: gcc|clang|mingw.\n\n\
+             cforge toolchain install zig[@<version>] [--scope shared|isolated]\n\n\
+             Downloads zig, a complete C and C++ compiler cforge manages itself (checked against a built-in\n\
+             SHA-256; no sudo, no package manager). shared: one copy for every project; isolated: a private\n\
+             copy for this project. Both live in cforge's cache.",
         ),
         ("toolchain", Some("use")) => Some(
             "Usage: cforge toolchain use <lang> <compiler>\n\n\
-             Pins <lang> to <compiler> for this project, recorded in cforge.toml.",
+             Pins <lang> to <compiler> for this project, recorded in cforge.toml.\n\n\
+             cforge toolchain use zig[@<version>] [--scope shared|isolated|global]\n\n\
+             Builds this project with the managed zig (installing it if needed). global, or 'use system',\n\
+             goes back to the compiler on this machine.",
         ),
         ("toolchain", Some("remove")) => Some(
             "Usage: cforge toolchain remove <compiler>\n\n\
@@ -500,6 +508,10 @@ fn main() {
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),
+            Some("use") if args.get(1).is_some_and(|a| toolchain::is_managed_spec(a) || a == "system") => {
+                let (scope, _) = split_value_flag(&args[2..], "--scope");
+                toolchain::use_managed(&args[1], scope.as_deref());
+            }
             Some("use") => {
                 let lang =
                     args.get(1).map(|s| s.as_str()).unwrap_or_else(|| usage_error("toolchain use requires a language"));
@@ -508,6 +520,10 @@ fn main() {
                 toolchain::use_compiler(lang, compiler);
             }
             Some("default") => toolchain::default_toolchain(),
+            Some("remove") if args.get(1).is_some_and(|a| toolchain::is_managed_spec(a)) => {
+                let (scope, _) = split_value_flag(&args[2..], "--scope");
+                toolchain::remove_managed(&args[1], scope.as_deref());
+            }
             Some("remove") => {
                 let compiler = args
                     .get(1)
@@ -557,6 +573,10 @@ fn main() {
 }
 
 fn toolchain_install(args: &[String]) {
+    if args.first().is_some_and(|a| toolchain::is_managed_spec(a)) {
+        let (scope, _) = split_value_flag(&args[1..], "--scope");
+        return toolchain::install_managed(&args[0], scope.as_deref());
+    }
     let lang = args.first().map(|s| s.as_str()).unwrap_or_else(|| usage_error("toolchain install requires a language"));
     let mut compiler = None;
     let mut version = None;
