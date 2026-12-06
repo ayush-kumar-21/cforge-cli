@@ -299,8 +299,11 @@ The same inputs give the same bytes. The `.rpm` is unsigned and needs rpm 4.14
 On Windows, `cforge package --format msi` writes `build/package/<name>-<version>.msi`
 the same way (no WiX, no SDK): it installs per machine under
 `C:\Program Files\<name>\` as `bin\`, `lib\`, `include\` and `doc\`, and
-`msiexec /x` removes it. The version must be numbers like `1.2.3`, and the text
-fields plain ASCII. It does not change `PATH`, and it is not code-signed.
+`msiexec /x` removes it. If it ships programs, `bin\` is added to the machine
+`PATH` (and taken off again on uninstall). A newer package replaces an older
+one of the same project; installing an older one over a newer one is refused.
+The version must be numbers like `1.2.3`, and the text fields plain ASCII. It
+is not code-signed.
 
 ### Shared libraries
 

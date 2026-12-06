@@ -338,6 +338,8 @@ enum Col {
         null: bool,
     },
     I32,
+    /// A 32-bit number that is part of the table's primary key.
+    I32Key,
 }
 
 impl Col {
@@ -352,6 +354,7 @@ impl Col {
             }
             Col::I16 { key, null } => 0x0502 | if key { 0x2000 } else { 0 } | if null { 0x1000 } else { 0 },
             Col::I32 => 0x0104,
+            Col::I32Key => 0x2104,
         }
     }
 }
@@ -422,8 +425,10 @@ fn table_bytes(t: &Table, pool: &mut Pool) -> Vec<u8> {
                 (Col::S { .. }, _) => out.extend(0u16.to_le_bytes()),
                 (Col::I16 { .. }, Cell::N(n)) => out.extend(((*n as u16).wrapping_add(0x8000)).to_le_bytes()),
                 (Col::I16 { .. }, _) => out.extend(0u16.to_le_bytes()),
-                (Col::I32, Cell::N(n)) => out.extend(((*n as u32).wrapping_add(0x8000_0000)).to_le_bytes()),
-                (Col::I32, _) => out.extend(0u32.to_le_bytes()),
+                (Col::I32 | Col::I32Key, Cell::N(n)) => {
+                    out.extend(((*n as u32).wrapping_add(0x8000_0000)).to_le_bytes())
+                }
+                (Col::I32 | Col::I32Key, _) => out.extend(0u32.to_le_bytes()),
             }
         }
     }
@@ -686,19 +691,90 @@ pub fn msi(files: &[(String, Vec<u8>)], meta: &Meta) -> Result<Vec<u8>, String> 
             Cell::Null,
         ]],
     };
+    // A newer package of the same project replaces an older one; an older one never replaces a newer one.
+    let key_text = |width: u16| Col::S { key: true, null: true, loc: false, width };
+    let upgrade = Table {
+        name: "Upgrade",
+        cols: vec![
+            ("UpgradeCode", sk(38)),
+            ("VersionMin", key_text(20)),
+            ("VersionMax", key_text(20)),
+            ("Language", key_text(255)),
+            ("Attributes", Col::I32Key),
+            ("Remove", ln(255)),
+            ("ActionProperty", s(72)),
+        ],
+        rows: vec![
+            // 0 <= older < this one: remove it (version minimum inclusive = 256).
+            vec![
+                text(&upgrade_code),
+                text("0.0.0"),
+                text(&meta.version),
+                Cell::Null,
+                Cell::N(256),
+                Cell::Null,
+                text("PREVIOUSVERSIONSINSTALLED"),
+            ],
+            // newer than this one: only detect it (only detect = 2).
+            vec![
+                text(&upgrade_code),
+                text(&meta.version),
+                Cell::Null,
+                Cell::Null,
+                Cell::N(2),
+                Cell::Null,
+                text("NEWERPRODUCTFOUND"),
+            ],
+        ],
+    };
+    let launch = Table {
+        name: "LaunchCondition",
+        cols: vec![("Condition", sk(255)), ("Description", l(255))],
+        rows: vec![vec![
+            text("NOT NEWERPRODUCTFOUND"),
+            text(&format!("A newer version of {} is already installed.", meta.name)),
+        ]],
+    };
+    // The folder with the programs goes on the machine's PATH, and comes off it again on uninstall.
+    let env_component = sorted.iter().any(|(p, _)| p.starts_with("bin/")).then(|| {
+        component.rows.push(vec![
+            text("cPath"),
+            text(&guid(&["component", &meta.name, "path"])),
+            text("INSTALLDIR"),
+            Cell::N(if x64 { 256 } else { 0 }),
+            Cell::Null,
+            Cell::Null,
+        ]);
+        feature_components.rows.push(vec![text("Main"), text("cPath")]);
+    });
+    let environment = Table {
+        name: "Environment",
+        cols: vec![("Environment", sk(72)), ("Name", l(255)), ("Value", ln(255)), ("Component_", s(72))],
+        rows: if env_component.is_some() {
+            // `=` set, `-` remove again on uninstall, `*` the machine's variable; `[~];` adds to what is there.
+            vec![vec![text("PathEntry"), text("=-*Path"), text("[~];[INSTALLDIR]bin"), text("cPath")]]
+        } else {
+            vec![]
+        },
+    };
     let sequence = Table {
         name: "InstallExecuteSequence",
         cols: vec![("Action", sk(72)), ("Condition", sn(255)), ("Sequence", Col::I16 { key: false, null: true })],
         rows: [
+            ("FindRelatedProducts", 200),
+            ("LaunchConditions", 410),
             ("CostInitialize", 800),
             ("FileCost", 900),
             ("CostFinalize", 1000),
             ("InstallValidate", 1400),
+            ("RemoveExistingProducts", 1450),
             ("InstallInitialize", 1500),
             ("ProcessComponents", 1600),
             ("UnpublishFeatures", 1800),
+            ("RemoveEnvironmentStrings", 3300),
             ("RemoveFiles", 3500),
             ("InstallFiles", 4000),
+            ("WriteEnvironmentStrings", 5200),
             ("RegisterProduct", 6100),
             ("PublishFeatures", 6300),
             ("PublishProduct", 6400),
@@ -708,7 +784,12 @@ pub fn msi(files: &[(String, Vec<u8>)], meta: &Meta) -> Result<Vec<u8>, String> 
         .map(|(a, n)| vec![text(a), Cell::Null, Cell::N(*n)])
         .collect(),
     };
-    let tables = [property, directory, component, feature, feature_components, file_table, media, sequence];
+    let mut tables =
+        vec![property, directory, component, feature, feature_components, file_table, media, upgrade, launch];
+    if !environment.rows.is_empty() {
+        tables.push(environment);
+    }
+    tables.push(sequence);
 
     // The catalog tables describe the others; every table is written a column at a time.
     let mut pool = Pool::default();
@@ -911,6 +992,28 @@ mod tests {
         let cab = &streams.iter().find(|s| s.0 == encode_name("cab1.cab", false)).unwrap().1;
         assert_eq!(&cab[..4], b"MSCF");
         assert_eq!(guid(&["a"]).len(), 38);
+    }
+
+    #[test]
+    fn a_package_upgrades_older_ones_and_puts_its_programs_on_the_path() {
+        if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+            return;
+        }
+        let meta = Meta {
+            name: "demo".into(),
+            version: "1.0.0".into(),
+            description: "A demo".into(),
+            maintainer: "Dev".into(),
+            license: "MIT".into(),
+        };
+        let has = |pkg: &[u8], table: &str| read_compound(pkg).iter().any(|s| s.0 == encode_name(table, true));
+        let with_bin = msi(&[("bin/demo.exe".to_string(), vec![1u8; 100])], &meta).unwrap();
+        for t in ["Upgrade", "LaunchCondition", "Environment"] {
+            assert!(has(&with_bin, t), "{t} missing");
+        }
+        // A package with no programs has nothing to put on the path.
+        let lib_only = msi(&[("lib/demo.dll".to_string(), vec![1u8; 100])], &meta).unwrap();
+        assert!(has(&lib_only, "Upgrade") && !has(&lib_only, "Environment"));
     }
 
     #[test]
