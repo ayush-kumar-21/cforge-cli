@@ -21,6 +21,8 @@ mod templates;
 mod toolchain;
 mod version;
 mod watch;
+mod zig;
+mod zig_table;
 
 use manifest::{Kind, Lang};
 use platform::os;
@@ -151,13 +153,15 @@ pub fn usage_error(msg: &str) -> ! {
 fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
     let text: Option<&str> = match (cmd, sub) {
         ("new", _) => Some(
-            "Usage: cforge new <name> [--lang <c|cpp>] [--std <value>] [--template <name>] [--git]\n\n\
+            "Usage: cforge new <name> [--lang <c|cpp>] [--std <value>] [--template <name>] [--git]\n       cforge new <name> --compiler zig[@<version>] [--scope shared|isolated]\n\n\
              Creates <name>/ with a cforge.toml, a cforge.lock and the source folders.\n\
              No git repository is created unless you pass --git.\n\n\
              From an interactive terminal, leaving out --lang or --template shows a menu.\n\
              A script, CI, or any non-interactive shell gets the defaults instead: cpp, no template.\n\n\
              Options:\n\
              \x20\x20--lang <lang>      c or cpp (default: cpp)\n\
+             \x20\x20--compiler zig[@v] pin the project to the managed compiler (see toolchain install)\n\
+             \x20\x20--scope <scope>    shared (default) or isolated, with --compiler\n\
              \x20\x20--std <value>      Language standard, e.g. c17 or c++20 (default: c17 / c++17)\n\
              \x20\x20--git            Also run 'git init' and write a .gitignore (skipped inside a repo)\n\
              \x20\x20--template <name>  A real starter program. One of:\n\
@@ -220,11 +224,19 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("doctor", _) => Some("Usage: cforge doctor\n\nChecks the compiler and that it supports the project's standard."),
         ("toolchain", Some("install")) => Some(
             "Usage: cforge toolchain install <lang> [--compiler <name>] [--version <v>]\n\n\
-             Installs a compiler for <lang> (c|cpp). --compiler: gcc|clang|mingw.",
+             Installs a compiler for <lang> (c|cpp). --compiler: gcc|clang|mingw.\n\n\
+             cforge toolchain install zig[@<version>] [--scope shared|isolated] [--sha256 <hex>]\n\n\
+             Downloads zig, a complete C and C++ compiler cforge manages itself (checked against a built-in\n\
+             SHA-256; no sudo, no package manager). shared: one copy for every project; isolated: a private\n\
+             copy for this project. Both live in cforge's cache. A version cforge does not list needs --sha256 (the\n\
+             archive's hash from https://ziglang.org/download/index.json).",
         ),
         ("toolchain", Some("use")) => Some(
             "Usage: cforge toolchain use <lang> <compiler>\n\n\
-             Pins <lang> to <compiler> for this project, recorded in cforge.toml.",
+             Pins <lang> to <compiler> for this project, recorded in cforge.toml.\n\n\
+             cforge toolchain use zig[@<version>] [--scope shared|isolated|global]\n\n\
+             Builds this project with the managed zig (installing it if needed). global, or 'use system',\n\
+             goes back to the compiler on this machine.",
         ),
         ("toolchain", Some("remove")) => Some(
             "Usage: cforge toolchain remove <compiler>\n\n\
@@ -381,6 +393,12 @@ fn new_command(args: &[String]) {
     let (lang, remaining) = split_value_flag(&args, "--lang");
     let (template, remaining) = split_value_flag(&remaining, "--template");
     let (lib_type, remaining) = split_value_flag(&remaining, "--lib-type");
+    let (compiler, remaining) = split_value_flag(&remaining, "--compiler");
+    let (scope, remaining) = split_value_flag(&remaining, "--scope");
+    if scope.is_some() && compiler.is_none() {
+        eprintln!("Error: --scope needs --compiler zig (the system compiler has no scope)");
+        std::process::exit(2);
+    }
     let template = template.map(|t| templates::validate_template(&t).to_string());
     if let Some(t) = &lib_type {
         templates::validate_lib_type(t);
@@ -397,6 +415,9 @@ fn new_command(args: &[String]) {
     project::new_project(name, Some(lang), kind, flags::get().std.as_deref());
     if let Some(t) = template {
         templates::scaffold(&t, &project::current_project_name(), lang);
+    }
+    if let Some(spec) = compiler {
+        toolchain::use_managed(&spec, scope.as_deref(), None);
     }
     if git {
         project::start_repository();
@@ -500,6 +521,11 @@ fn main() {
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),
+            Some("use") if args.get(1).is_some_and(|a| toolchain::is_managed_spec(a) || a == "system") => {
+                let (scope, rest) = split_value_flag(&args[2..], "--scope");
+                let (sha256, _) = split_value_flag(&rest, "--sha256");
+                toolchain::use_managed(&args[1], scope.as_deref(), sha256.as_deref());
+            }
             Some("use") => {
                 let lang =
                     args.get(1).map(|s| s.as_str()).unwrap_or_else(|| usage_error("toolchain use requires a language"));
@@ -508,6 +534,10 @@ fn main() {
                 toolchain::use_compiler(lang, compiler);
             }
             Some("default") => toolchain::default_toolchain(),
+            Some("remove") if args.get(1).is_some_and(|a| toolchain::is_managed_spec(a)) => {
+                let (scope, _) = split_value_flag(&args[2..], "--scope");
+                toolchain::remove_managed(&args[1], scope.as_deref());
+            }
             Some("remove") => {
                 let compiler = args
                     .get(1)
@@ -557,6 +587,11 @@ fn main() {
 }
 
 fn toolchain_install(args: &[String]) {
+    if args.first().is_some_and(|a| toolchain::is_managed_spec(a)) {
+        let (scope, rest) = split_value_flag(&args[1..], "--scope");
+        let (sha256, _) = split_value_flag(&rest, "--sha256");
+        return toolchain::install_managed(&args[0], scope.as_deref(), sha256.as_deref());
+    }
     let lang = args.first().map(|s| s.as_str()).unwrap_or_else(|| usage_error("toolchain install requires a language"));
     let mut compiler = None;
     let mut version = None;

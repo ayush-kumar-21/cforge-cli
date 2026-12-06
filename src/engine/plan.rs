@@ -61,6 +61,11 @@ pub fn source_lang(p: &Path) -> Option<Lang> {
 /// The compiler for the project's language: the manifest pin if any, else
 /// the platform choice. `cl` is refused because its flags differ from GCC's.
 pub fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
+    if let Some(spec) = &m.toolchain.managed {
+        // The version was checked when the manifest was loaded.
+        let version = crate::zig::parse_spec(spec)?;
+        return crate::zig::compiler_command(m.project.language, &version, crate::zig::scope_of(&m.toolchain));
+    }
     let (pin, default): (&Option<String>, fn() -> String) = match m.project.language {
         Lang::C => (&m.toolchain.c, crate::platform::c_compiler),
         Lang::Cpp => (&m.toolchain.cxx, crate::platform::cxx_compiler),
@@ -188,7 +193,14 @@ impl Ctx {
     }
 
     fn archive(&mut self, output: &Path, inputs: Vec<PathBuf>) {
-        let mut argv = vec!["ar".to_string(), "rcs".to_string(), output.to_string_lossy().into_owned()];
+        // zig brings its own `ar`; everything else uses the system's.
+        let (program, _) = crate::platform::command_parts(&self.compiler);
+        let mut argv = if crate::zig::is_zig(program) {
+            vec![program.to_string(), "ar".to_string()]
+        } else {
+            vec!["ar".to_string()]
+        };
+        argv.extend(["rcs".to_string(), output.to_string_lossy().into_owned()]);
         argv.extend(inputs.iter().map(|i| i.to_string_lossy().into_owned()));
         self.steps.push(Step { kind: StepKind::Archive, output: output.to_path_buf(), inputs, argv, depfile: None });
     }

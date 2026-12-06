@@ -1,3 +1,4 @@
+use crate::manifest::Lang;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -46,6 +47,12 @@ pub fn pick_compiler(os: Os, env: Option<&str>, lookup: &dyn Fn(&str) -> Option<
 fn selected_compiler(lang: &str, env_var: &str, gnu: &str, llvm: &str, generic: &str) -> String {
     if let Some(family) = crate::toolchain::compiler_for(lang) {
         return crate::toolchain::resolve_binary(lang, &family);
+    }
+    // A machine with no compiler of its own uses the managed one `ensure_compiler` fetched.
+    if std::env::var_os(env_var).is_none() && !system_compiler_exists() {
+        if let Some(zig) = crate::zig::default_command(if lang == "c" { Lang::C } else { Lang::Cpp }) {
+            return zig;
+        }
     }
     let lookup = |family: &str| match family {
         // Skips a "gcc" that is really Clang, as on macOS.
@@ -252,10 +259,15 @@ pub fn detect_compilers() -> Vec<DetectedCompiler> {
 
 /// Splits a compiler setting into program and leading arguments: $CC may be
 /// a command line such as "ccache clang". An existing file is taken whole, so
-/// paths with spaces survive.
+/// paths with spaces survive, and so does a quoted program.
 pub fn command_parts(command: &str) -> (&str, Vec<&str>) {
     if std::path::Path::new(command).is_file() {
         return (command, Vec::new());
+    }
+    // A program in quotes is one word however many spaces its path has:
+    // `"/some folder/zig" cc`.
+    if let Some((program, rest)) = command.strip_prefix('"').and_then(|c| c.split_once('"')) {
+        return (program, rest.split_whitespace().collect());
     }
     let mut words = command.split_whitespace();
     (words.next().unwrap_or(command), words.collect())
@@ -278,10 +290,12 @@ pub fn compiler_version(command: &str) -> Option<String> {
 /// the machine has a default one anyway (a pin like "msvc" names something
 /// that isn't on PATH, and that must never trigger an install).
 fn compiler_present() -> bool {
-    let (gnu, llvm) = ("gcc", "clang");
-    has_compiler(&c_compiler())
-        || [gnu, llvm].iter().any(|c| command_exists(c))
-        || (os() != Os::Windows && command_exists("cc"))
+    has_compiler(&c_compiler()) || system_compiler_exists()
+}
+
+/// Whether the machine has a compiler of its own (not cforge's managed one).
+fn system_compiler_exists() -> bool {
+    ["gcc", "clang"].iter().any(|c| command_exists(c)) || (os() != Os::Windows && command_exists("cc"))
 }
 
 /// Probes whether `compiler -std=<flag> -x <lang> -E -` accepts an empty
@@ -455,6 +469,20 @@ pub fn ensure_compiler() {
     if compiler_present() {
         return;
     }
+    // No compiler anywhere: fetch the managed one (a checksummed download, no
+    // sudo, no package manager). Only when that cannot be done does cforge fall
+    // back to installing a system compiler.
+    if !crate::flags::get().dry_run {
+        println!("No C/C++ compiler found; installing the managed compiler (zig {})...", crate::zig::DEFAULT_VERSION);
+        match crate::zig::install(crate::zig::DEFAULT_VERSION, crate::zig::Scope::Shared, None) {
+            Ok(_) => return,
+            Err(e) if crate::flags::get().frozen => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+            Err(e) => eprintln!("Could not install the managed compiler ({e}); trying the system package manager."),
+        }
+    }
     match os() {
         Os::Macos => {
             println!("Xcode Command Line Tools not found; opening the installer...");
@@ -540,6 +568,18 @@ pub fn in_scratch_dir<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_program_is_one_word_however_many_spaces_its_path_has() {
+        assert_eq!(command_parts("\"/Users/first last/zig\" cc"), ("/Users/first last/zig", vec!["cc"]));
+        assert_eq!(
+            command_parts("\"C:\\Program Files\\zig.exe\" c++ -x"),
+            ("C:\\Program Files\\zig.exe", vec!["c++", "-x"])
+        );
+        // Unquoted command lines still split on whitespace, as before.
+        assert_eq!(command_parts("ccache clang"), ("ccache", vec!["clang"]));
+        assert_eq!(command_parts("\"unterminated cc"), ("\"unterminated", vec!["cc"]));
+    }
 
     fn pick(os: Os, env: Option<&str>, installed: &[(&str, &str)]) -> String {
         let lookup = |family: &str| installed.iter().find(|(f, _)| *f == family).map(|(_, bin)| bin.to_string());

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### A compiler cforge manages
+- `cforge toolchain use zig [--scope shared|isolated|global]` builds a project with zig, downloaded by cforge itself: no `sudo`, no package manager, nothing needed on the machine. `shared` keeps one copy in cforge's cache for all projects, `isolated` a private copy per project (also in the cache, so a checkout can never ship its own compiler), `global` is the system compiler as before. The download is checked against a SHA-256 built into cforge and comes only from ziglang.org. New `[toolchain] managed` and `scope` settings; `cforge toolchain install|use|remove|list`, `info` and `doctor` know about it.
+- A machine with no compiler gets the managed zig instead of a `sudo` package install (the package manager is only the fallback). `cforge new <name> --compiler zig[@v] [--scope ...]` starts a project on it. A version not in cforge's built-in list installs with `--sha256 <hash>` from ziglang.org's index; a weekly workflow (`scripts/update-zig-table.py`) opens a pull request with new releases and refuses to change an existing hash. A leftover half-unpacked folder from a killed install is cleaned up on the next one.
+- Linking a C++ library built with libstdc++ against zig now explains the cause and the way out (`--scope global`); `doctor` warns about system libraries in a managed C++ project.
+- Security: the archive limits now apply to `.tar.xz` too (only the compiler download may use xz), xz is decoded to a temporary file with a size cap (peak memory no longer scales with the download), and a test pins the dependency list so a new crate cannot slip in unnoticed.
+- cforge can now unpack `.tar.xz` archives (one new pure-Rust crate, `lzma-rs`, with size limits so a small file cannot expand without bound).
+
 ### Faster builds
 - Deciding that nothing changed is about 3.5 times faster (400-file project: 130 ms to 37 ms). Each file's hash is kept with the size and modified time it was taken at and reused while those match (a file edited just after being hashed is always read again), a header shared by many files is hashed once, and the compiler is looked up once per run.
 - A speed guard test runs in CI on Linux, macOS and Windows (120 files: a build with nothing changed is 15-17 times cheaper than the first; C++ with heavy standard headers: 465 ms to 28 ms).

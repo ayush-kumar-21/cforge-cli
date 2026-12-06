@@ -37,7 +37,12 @@ fn run_step(root: &Path, step: &Step, quiet: bool, print: &Mutex<()>) -> bool {
         // `ar rcs` keeps old members, so start from nothing.
         let _ = std::fs::remove_file(root.join(&step.output));
     }
-    let out = match Command::new(&step.argv[0]).args(&step.argv[1..]).current_dir(root).output() {
+    let mut command = Command::new(&step.argv[0]);
+    command.args(&step.argv[1..]).current_dir(root);
+    if crate::zig::is_zig(&step.argv[0]) {
+        command.env("ZIG_GLOBAL_CACHE_DIR", crate::zig::cache_dir());
+    }
+    let out = match command.output() {
         Ok(o) => o,
         Err(e) => {
             let _g = print.lock().unwrap();
@@ -51,6 +56,11 @@ fn run_step(root: &Path, step: &Step, quiet: bool, print: &Mutex<()>) -> bool {
     }
     if !out.status.success() {
         eprintln!("error: failed to build {}", step.output.display());
+        if step.kind == StepKind::Link && crate::zig::is_zig(&step.argv[0]) {
+            if let Some(hint) = crate::zig::link_hint(&String::from_utf8_lossy(&out.stderr)) {
+                eprintln!("hint: {hint}");
+            }
+        }
     }
     out.status.success()
 }

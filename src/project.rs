@@ -194,9 +194,14 @@ pub fn info() {
             Kind::HeaderOnly => "header-only",
         }
     );
-    let compiler = match p.language {
-        Lang::C => platform::c_compiler(),
-        Lang::Cpp => platform::cxx_compiler(),
+    let compiler = match (&m.toolchain.managed, p.language) {
+        (Some(spec), _) => format!(
+            "{spec} ({}, managed by cforge{})",
+            crate::zig::scope_of(&m.toolchain).as_str(),
+            if crate::zig::command_for(&m).is_some_and(|c| c.is_ok()) { "" } else { "; installed by the next build" }
+        ),
+        (None, Lang::C) => platform::c_compiler(),
+        (None, Lang::Cpp) => platform::cxx_compiler(),
     };
     println!("Compiler:  {compiler}");
     println!(
@@ -250,7 +255,11 @@ fn standard_from_old(lang: Lang, key: &str, value: &str) -> Result<String, Strin
 pub fn std_cmd(args: &[String]) {
     let mut m = load_here();
     let lang = m.project.language;
-    let compiler = if lang == Lang::C { platform::c_compiler() } else { platform::cxx_compiler() };
+    let compiler = match crate::zig::command_for(&m) {
+        Some(Ok(c)) => c,
+        _ if lang == Lang::C => platform::c_compiler(),
+        _ => platform::cxx_compiler(),
+    };
     let value = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] | ["list"] => {
             println!("Standards for {} (current: {}):", lang.as_str(), m.project.standard);

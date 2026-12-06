@@ -55,6 +55,12 @@ pub struct Toolchain {
     pub c: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cxx: Option<String>,
+    /// A compiler cforge downloads itself: `zig` or `zig@<version>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<String>,
+    /// Where the managed compiler lives: `shared` (the default) or `isolated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,6 +179,27 @@ pub fn is_plain_folder(value: &str) -> bool {
 /// The project name and folders end up in file paths and compiler arguments,
 /// and the file ships with the project, so a checkout must not be able to
 /// point them outside the project or turn them into compiler options.
+fn validate_toolchain(t: &Toolchain) -> Result<(), String> {
+    if let Some(spec) = &t.managed {
+        crate::zig::parse_spec(spec).map_err(|e| format!("[toolchain] managed: {e}"))?;
+        if t.c.is_some() || t.cxx.is_some() {
+            return Err(
+                "[toolchain] managed cannot be combined with c or cxx: the managed compiler is the compiler".into()
+            );
+        }
+    }
+    match (t.scope.as_deref(), &t.managed) {
+        (None | Some("shared" | "isolated"), _) => {}
+        (Some(other), _) => {
+            return Err(format!("[toolchain] scope {other:?} must be \"shared\" or \"isolated\" (for the system compiler, leave out managed)"))
+        }
+    }
+    if t.scope.is_some() && t.managed.is_none() {
+        return Err("[toolchain] scope only applies together with managed".into());
+    }
+    Ok(())
+}
+
 pub fn validate_names(m: &Manifest) -> Result<(), String> {
     let name = &m.project.name;
     if !valid_name(name) {
@@ -185,6 +212,7 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
             return Err(format!("paths.{key} = {value:?} must be a folder inside the project"));
         }
     }
+    validate_toolchain(&m.toolchain)?;
     let v = &m.project.version;
     if v.is_empty()
         || v.contains("..")
@@ -659,6 +687,42 @@ mod tests {
         let mut back = back;
         assert!(back.remove_dependency("zlib"));
         assert!(!back.remove_dependency("zlib"));
+    }
+
+    fn with_toolchain(label: &str, toolchain: &str) -> Result<Manifest, String> {
+        let d = temp(label);
+        std::fs::write(
+            d.join("cforge.toml"),
+            format!("[project]\nname = \"demo\"\nlanguage = \"c\"\nkind = \"bin\"\n[toolchain]\n{toolchain}\n"),
+        )
+        .unwrap();
+        load(&d)
+    }
+
+    #[test]
+    fn a_managed_compiler_names_zig_and_a_scope_and_round_trips() {
+        let m = with_toolchain("managed", "managed = \"zig@0.17.1\"\nscope = \"isolated\"").unwrap();
+        assert_eq!(m.toolchain.managed.as_deref(), Some("zig@0.17.1"));
+        let d = temp("managedsave");
+        m.save(&d).unwrap();
+        assert_eq!(load(&d).unwrap().toolchain.scope.as_deref(), Some("isolated"));
+        assert!(with_toolchain("managed-default", "managed = \"zig\"").is_ok());
+    }
+
+    #[test]
+    fn a_bad_managed_setting_is_refused_with_the_reason() {
+        for (toml, why) in [
+            ("managed = \"gcc\"", "not a managed compiler"),
+            ("managed = \"zig@9.9\"", "must look like"),
+            ("managed = \"zig@../x\"", "must look like"),
+            ("managed = \"zig\"\nscope = \"global\"", "shared"),
+            ("managed = \"zig\"\nscope = \"/tmp/x\"", "shared"),
+            ("scope = \"shared\"", "only applies together with managed"),
+            ("managed = \"zig\"\nc = \"gcc\"", "cannot be combined"),
+        ] {
+            let e = with_toolchain("badmanaged", toml).unwrap_err();
+            assert!(e.contains(why), "{toml}: {e}");
+        }
     }
 
     #[test]

@@ -66,6 +66,23 @@ pub fn list() {
         let xcode = platform::run_capture("xcode-select", &["-p"]).unwrap_or_else(|| "not found".to_string());
         println!("xcode-select: {xcode}");
     }
+    let copies = crate::zig::installed_copies();
+    if !copies.is_empty() {
+        println!();
+        println!("Managed compilers (cforge toolchain install zig):");
+        for (v, scope, path) in copies {
+            println!("  zig {v} ({}) at {}", scope.as_str(), path.display());
+        }
+    }
+    if let Ok(m) = manifest::load(Path::new(".")) {
+        if let Some(spec) = &m.toolchain.managed {
+            println!();
+            println!(
+                "this project uses {spec} ({}): the compiler cforge manages, not the system's",
+                crate::zig::scope_of(&m.toolchain).as_str()
+            );
+        }
+    }
     let entries = pins();
     if !entries.is_empty() {
         println!();
@@ -80,6 +97,17 @@ pub fn list() {
 /// decided by `platform::c_compiler`, without asking; `toolchain use` pins a
 /// different one. Safe to call on every build.
 pub fn ensure_compiler_selected() {
+    // A project on the managed compiler needs no system one: fetch zig if it is missing.
+    if let Ok(m) = manifest::load(Path::new(".")) {
+        if let Some(spec) = &m.toolchain.managed {
+            let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
+            crate::zig::install(&version, crate::zig::scope_of(&m.toolchain), None).unwrap_or_else(|e| fail(&e));
+            if let Some(w) = crate::zig::system_library_warning(&m) {
+                eprintln!("{} {w}", color::yellow("note:"));
+            }
+            return;
+        }
+    }
     // Even for a pinned project: a fresh clone can name a compiler on a
     // machine that has none. Cheap when one is already present.
     platform::ensure_compiler();
@@ -211,6 +239,77 @@ pub fn remove(compiler: &str) {
         PkgManager::None => unreachable!("ensure_pkg_manager exits before returning None"),
     }
     platform::status(&color::green(&format!("Removed '{compiler}'.")));
+}
+
+fn fail(e: &str) -> ! {
+    eprintln!("{} {e}", color::red_err("error:"));
+    std::process::exit(1);
+}
+
+/// `zig` or `zig@<version>`: a compiler cforge downloads itself.
+pub fn is_managed_spec(s: &str) -> bool {
+    s == "zig" || s.starts_with("zig@")
+}
+
+/// `--scope` for a managed compiler: `shared` or `isolated`.
+fn managed_scope(scope: Option<&str>) -> crate::zig::Scope {
+    match scope {
+        None | Some("shared") => crate::zig::Scope::Shared,
+        Some("isolated") => crate::zig::Scope::Isolated,
+        Some(other) => fail(&format!("--scope {other:?} must be shared or isolated")),
+    }
+}
+
+/// `cforge toolchain install zig[@version] [--scope shared|isolated]`.
+pub fn install_managed(spec: &str, scope: Option<&str>, sha256: Option<&str>) {
+    let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
+    let scope = managed_scope(scope);
+    if crate::flags::get().dry_run {
+        println!("+ install zig {version} ({})", scope.as_str());
+        return;
+    }
+    crate::zig::install(&version, scope, sha256).unwrap_or_else(|e| fail(&e));
+}
+
+/// `cforge toolchain use zig[@version] [--scope shared|isolated|global]`:
+/// the project's compiler becomes the one cforge manages. `global` (or
+/// `system`) goes back to the system compiler.
+pub fn use_managed(spec: &str, scope: Option<&str>, sha256: Option<&str>) {
+    if spec == "system" || scope == Some("global") {
+        return default_toolchain();
+    }
+    let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
+    let scope = managed_scope(scope);
+    let mut m = load_here();
+    if crate::flags::get().dry_run {
+        println!("+ use zig {version} ({}) for this project", scope.as_str());
+        return;
+    }
+    crate::zig::install(&version, scope, sha256).unwrap_or_else(|e| fail(&e));
+    m.toolchain = manifest::Toolchain {
+        managed: Some(format!("zig@{version}")),
+        scope: Some(scope.as_str().to_string()),
+        ..Default::default()
+    };
+    m.save(Path::new(".")).unwrap_or_else(|e| fail(&e));
+    platform::status(&format!("this project now builds with zig {version} ({})", scope.as_str()));
+}
+
+/// `cforge toolchain remove zig[@version] [--scope shared|isolated]`.
+pub fn remove_managed(spec: &str, scope: Option<&str>) {
+    let version = crate::zig::parse_spec(spec).unwrap_or_else(|e| fail(&e));
+    let scope = managed_scope(scope);
+    if let Ok(m) = manifest::load(Path::new(".")) {
+        let uses = m.toolchain.managed.as_deref().and_then(|s| crate::zig::parse_spec(s).ok());
+        if uses.as_deref() == Some(&version) && crate::zig::scope_of(&m.toolchain) == scope {
+            fail("this project still uses it; run 'cforge toolchain default' (or use another compiler) first");
+        }
+    }
+    match crate::zig::remove(&version, scope) {
+        Ok(true) => platform::status(&format!("Removed zig {version} ({})", scope.as_str())),
+        Ok(false) => fail(&format!("zig {version} ({}) is not installed", scope.as_str())),
+        Err(e) => fail(&e),
+    }
 }
 
 #[cfg(test)]

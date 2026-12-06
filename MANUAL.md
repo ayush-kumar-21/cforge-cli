@@ -362,6 +362,22 @@ installs one. **`cforge toolchain use <lang> <compiler>`** pins it in
 the pin. **`cforge toolchain remove <compiler>`** uninstalls one and refuses
 while it is still pinned.
 
+**A compiler cforge manages.** **`cforge toolchain install zig[@<version>] [--scope shared|isolated]`**
+downloads zig, a complete C and C++ compiler that brings its own C library,
+C++ library and linker (no `sudo`, no package manager). **`cforge toolchain use zig [--scope shared|isolated|global]`**
+installs it if needed and records `managed = "zig@<version>"` and `scope` under
+`[toolchain]`; `global` (or `cforge toolchain use system`) goes back to the
+compiler on the machine. `shared` is one copy in cforge's cache for every project
+(the default); `isolated` is a private copy for this project, also kept in the
+cache (keyed by the project's location), because nothing inside a project is ever
+run. The archive must match a SHA-256 built into cforge and comes only from
+`ziglang.org`; `--frozen` refuses to download. `cforge toolchain list` shows the
+installed copies and `cforge toolchain remove zig[@<version>] [--scope ...]`
+deletes one (refused while this project uses it). `managed` cannot be combined
+with `c`/`cxx`. Zig's C++ uses libc++, so link against libraries built by the same
+compiler (libraries cforge builds are); a prebuilt libstdc++ library needs the
+global scope.
+
 ### Code tools
 
 **`cforge generate <name>`** creates an empty `src/<name>.c` or `.cpp`.
