@@ -106,6 +106,11 @@ pub fn usage() -> ! {
     row("--profile <name>", "", "debug | release | relwithdebinfo");
     row("--std <value>", "", "Language standard for this run (or for 'new'/'init')");
     row("--jobs <n>", "", "Parallel build jobs");
+    row(
+        "--target <triple>",
+        "",
+        "build only: cross-compile with the managed zig, e.g. x86_64-linux-gnu, aarch64-macos",
+    );
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
     row("--dry-run", "", "Print actions without executing them");
     row("--locked", "", "Fail if cforge.lock is out of date; never write it");
@@ -182,7 +187,10 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
             "Usage: cforge build [target...]\n\n\
              Compiles what changed, in parallel, and links. Programs, libraries and the\n\
              programs under tests/ are all built; naming targets checks that they exist.\n\
-             Output goes to build/<mode>/ (debug by default; --release for optimized).",
+             Output goes to build/<mode>/ (debug by default; --release for optimized).\n\n\
+             --target <triple> builds for another system with the managed zig (fetched if needed), e.g.\n\
+             x86_64-linux-gnu, aarch64-linux-gnu, x86_64-windows-gnu, aarch64-macos. Output goes to\n\
+             build/<triple>/<mode>/. Such programs cannot run here, so run/test/install refuse --target.",
         ),
         ("run", _) => Some(
             "Usage: cforge run <target> [-- <args>...]\n\n\
@@ -463,6 +471,9 @@ fn main() {
 
     let cmd = rest[0].as_str();
     let args = &rest[1..];
+    if parsed_flags.target.is_some() && cmd != "build" {
+        usage_error("--target works with `cforge build` only: a program built for another system cannot be run, tested or installed here");
+    }
 
     match cmd {
         "new" => new_command(args),

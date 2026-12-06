@@ -48,7 +48,19 @@ pub struct Options {
     pub compile_only: bool,
 }
 
-const EXE: &str = std::env::consts::EXE_SUFFIX;
+/// Program suffix for the system being built for: the target's when cross-compiling.
+fn exe_suffix(target: Option<&str>) -> &'static str {
+    match target {
+        Some(t) if t.contains("windows") => ".exe",
+        Some(_) => "",
+        None => std::env::consts::EXE_SUFFIX,
+    }
+}
+
+/// The compiler command for a cross build: zig, told which system to build for.
+pub fn cross_command(zig: &str, target: &str) -> String {
+    format!("{zig} -target {target}")
+}
 
 pub fn source_lang(p: &Path) -> Option<Lang> {
     match p.extension()?.to_str()? {
@@ -61,6 +73,16 @@ pub fn source_lang(p: &Path) -> Option<Lang> {
 /// The compiler for the project's language: the manifest pin if any, else
 /// the platform choice. `cl` is refused because its flags differ from GCC's.
 pub fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
+    if let Some(target) = crate::flags::get().target {
+        // Only the managed zig can build for another system. The project's own
+        // pick if it has one, else the shared default.
+        let (version, scope) = match &m.toolchain.managed {
+            Some(spec) => (crate::zig::parse_spec(spec)?, crate::zig::scope_of(&m.toolchain)),
+            None => (crate::zig::DEFAULT_VERSION.to_string(), crate::zig::Scope::Shared),
+        };
+        let zig = crate::zig::compiler_command(m.project.language, &version, scope)?;
+        return Ok(cross_command(&zig, &target));
+    }
     if let Some(spec) = &m.toolchain.managed {
         // The version was checked when the manifest was loaded.
         let version = crate::zig::parse_spec(spec)?;
@@ -253,6 +275,9 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
     crate::manifest::validate_standard(lang, &std)?;
     let (dev_deps, main_deps): (Vec<&crate::deps::build::Built>, Vec<&crate::deps::build::Built>) =
         extras.deps.iter().partition(|d| d.dev);
+    let target_flag = crate::flags::get().target;
+    let target = target_flag.as_deref();
+    let exe = exe_suffix(target);
     let mut cx = Ctx {
         compiler: compiler(m, root)?,
         std,
@@ -270,7 +295,11 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             .link
             .libs
             .iter()
-            .chain(if cfg!(windows) { m.link.windows.iter() } else { [].iter() })
+            .chain(if target.map_or(cfg!(windows), |t| t.contains("windows")) {
+                m.link.windows.iter()
+            } else {
+                [].iter()
+            })
             .cloned()
             .collect(),
         steps: Vec::new(),
@@ -294,7 +323,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
     let archive = cx.mode_dir.join(format!("lib{name}.a"));
     match kind {
         Kind::Bin => {
-            let out = cx.mode_dir.join(format!("{name}{EXE}"));
+            let out = cx.mode_dir.join(format!("{name}{exe}"));
             cx.link(&out, main_objs.clone());
             targets.push(Target { name: name.clone(), output: out, is_test: false, is_bench: false, is_bin: true });
         }
@@ -346,7 +375,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         if kind == Kind::Lib {
             inputs.push(archive.clone());
         }
-        let out = cx.mode_dir.join(format!("{pname}{EXE}"));
+        let out = cx.mode_dir.join(format!("{pname}{exe}"));
         cx.link(&out, inputs);
         targets.push(Target { name: pname, output: out, is_test: false, is_bench: false, is_bin: true });
     }
@@ -364,7 +393,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             }
             let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object_as(f, true)).collect();
             inputs.extend(shared.iter().cloned());
-            let out = cx.mode_dir.join(folder).join(format!("{tname}{EXE}"));
+            let out = cx.mode_dir.join(folder).join(format!("{tname}{exe}"));
             cx.link_as(&out, inputs, true);
             targets.push(Target { name: tname, output: out, is_test, is_bench: !is_test, is_bin: true });
         }
@@ -423,6 +452,17 @@ pub fn split_flags(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cross_builds_name_the_target_and_use_its_program_suffix() {
+        assert_eq!(super::cross_command("\"/c/zig\" cc", "x86_64-linux-gnu"), "\"/c/zig\" cc -target x86_64-linux-gnu");
+        let cmd = super::cross_command("\"/a b/zig\" c++", "aarch64-macos");
+        let (program, args) = crate::platform::command_parts(&cmd);
+        assert_eq!((program, args), ("/a b/zig", vec!["c++", "-target", "aarch64-macos"]));
+        assert_eq!(super::exe_suffix(Some("x86_64-windows-gnu")), ".exe");
+        assert_eq!(super::exe_suffix(Some("aarch64-macos")), "");
+        assert_eq!(super::exe_suffix(None), std::env::consts::EXE_SUFFIX);
+    }
+
     use super::*;
     use crate::manifest::Manifest;
 

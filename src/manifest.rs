@@ -152,6 +152,10 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
     validate_standard(m.project.language, &m.project.standard).map_err(|e| format!("{FILE}: {e}"))?;
     validate_names(&m).map_err(|e| format!("{FILE}: {e}"))?;
     validate_dependencies(&m).map_err(|e| format!("{FILE}: {e}"))?;
+    // A cross build keeps its output apart from the native one: build/<target>/<mode>.
+    if let Some(t) = crate::flags::get().target {
+        m.paths.build = format!("{}/{t}", m.paths.build);
+    }
     Ok(m)
 }
 

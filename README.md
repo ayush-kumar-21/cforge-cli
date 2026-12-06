@@ -49,7 +49,7 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** shared libraries, cross-compiling, and system installers
+**Not here yet:** shared libraries and system installers
 (`.deb`, `.rpm`, `.msi`).
 
 ---
@@ -157,6 +157,7 @@ How a project is built:
 |---|---|
 | `cforge new <name>` / `cforge init` | Create a project folder / start one in the current folder |
 | `cforge build [--release]` | Build everything (debug by default) |
+| `cforge build --target <triple>` | Cross-compile with the managed zig, e.g. `x86_64-linux-gnu`, `aarch64-macos`, `x86_64-windows-gnu` |
 | `cforge run <target> [-- args]` | Build and run a program |
 | `cforge test [filter]` | Build and run the test programs in `tests/` |
 | `cforge bench [filter]` | Build (release) and run the programs in `benches/` |
@@ -272,6 +273,19 @@ script directly from a clone of this repository: `./uninstall.sh` on
 macOS/Linux, `.\uninstall.ps1` on Windows.
 
 ---
+
+### Building for another system
+
+```sh
+cforge build --release --target x86_64-linux-gnu     # ELF
+cforge build --release --target x86_64-windows-gnu   # app.exe
+cforge build --release --target aarch64-macos        # Mach-O
+```
+
+The managed zig does the work (fetched on first use), so one machine builds for
+all of them with nothing else installed. Output goes to `build/<triple>/<mode>/`
+and never touches the native build. Dependencies are built for the target too.
+Such programs cannot run here, so `run`, `test` and `install` refuse `--target`.
 
 ### A compiler cforge manages
 

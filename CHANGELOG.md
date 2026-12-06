@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Cross-compiling
+- `cforge build --target <triple>` builds for another system with the managed zig (`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-windows-gnu`, `aarch64-macos`, ...): one machine produces ELF, PE and Mach-O programs. Output is kept apart in `build/<triple>/<mode>/`; dependencies are built for the target too; `run`/`test`/`install` refuse `--target`. A test builds all four targets and checks each file's format.
+
 ### Rolling build of main
 - Every commit that lands on `main` is tested, built for macOS (arm64, x86_64), Linux and Windows, and published (with checksums) as the rolling `latest` pre-release. `cforge self-update --latest` installs it, verified against its checksum; plain `self-update` still installs the newest numbered release. No version is bumped and `release.yml` is not triggered.
 

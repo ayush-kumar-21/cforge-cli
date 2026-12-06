@@ -139,3 +139,45 @@ fn self_update_takes_only_latest_and_dry_run_changes_nothing() {
     let dry = run(&base, &cache, &["self-update", "--latest", "--dry-run"]);
     ok(&dry, "self-update --latest --dry-run");
 }
+
+#[test]
+fn target_is_refused_by_commands_that_would_run_the_result() {
+    let base = scratch("targetrefuse");
+    let cache = base.join("cache");
+    for cmd in ["run", "test", "install"] {
+        let out = run(&base, &cache, &[cmd, "--target", "x86_64-linux-gnu"]);
+        assert_eq!(out.status.code(), Some(2), "{cmd}: {}", text(&out));
+        assert!(text(&out).contains("--target works with `cforge build` only"), "{}", text(&out));
+    }
+    let out = run(&base, &cache, &["build", "--target", "../evil"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    let out = run(&base, &cache, &["build", "--target", "x86_64-linux-gnu", "--frozen"]);
+    assert!(!out.status.success() && !cache.join("toolchains").exists());
+}
+
+#[test]
+#[ignore = "downloads zig from ziglang.org"]
+fn one_machine_builds_for_linux_windows_and_macos() {
+    let base = scratch("cross");
+    let cache = base.join("cache");
+    ok(&run(&base, &cache, &["new", "app", "--lang", "c", "--template", "console-app"]), "new");
+    let app = base.join("app");
+    let magic = |t: &str, name: &str| -> Vec<u8> {
+        let p = app.join("build").join(t).join("debug").join(name);
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))[..4].to_vec()
+    };
+    for (target, name, want) in [
+        ("x86_64-linux-gnu", "app", b"\x7fELF".to_vec()),
+        ("aarch64-linux-gnu", "app", b"\x7fELF".to_vec()),
+        ("x86_64-windows-gnu", "app.exe", b"MZ".to_vec()),
+        ("aarch64-macos", "app", vec![0xcf, 0xfa, 0xed, 0xfe]),
+    ] {
+        ok(&run(&app, &cache, &["build", "--target", target]), target);
+        let got = magic(target, name);
+        assert!(got.starts_with(&want), "{target}: {got:?}");
+    }
+    // The native build is untouched and a second cross build does nothing.
+    let again = run(&app, &cache, &["build", "--target", "x86_64-linux-gnu"]);
+    assert!(text(&again).contains("0 step(s) run"), "{}", text(&again));
+    assert!(!app.join("build/debug").exists(), "a cross build must not write the native folder");
+}
