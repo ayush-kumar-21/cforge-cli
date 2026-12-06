@@ -37,6 +37,18 @@ impl Env {
     }
 }
 
+/// The same folder however it is spelled: through a link, with `..`, or (on
+/// Windows) in another letter case.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return x == y;
+    }
+    cfg!(windows) && a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
 fn finding(level: Level, name: &str, detail: impl Into<String>) -> Finding {
     Finding { level, name: name.into(), detail: detail.into() }
 }
@@ -106,7 +118,7 @@ pub fn checks(root: &Path, cache: &Cache, prefix: &Path, env: &Env) -> Vec<Findi
         out.push(finding(Level::Warn, "git", "not found (only `cforge new --git` needs it)"));
     }
     let bin = prefix.join("bin");
-    if prefix.join("share/cforge/receipts").is_dir() && !env.path_dirs.iter().any(|d| d == &bin) {
+    if prefix.join("share/cforge/receipts").is_dir() && !env.path_dirs.iter().any(|d| same_dir(d, &bin)) {
         out.push(finding(
             Level::Warn,
             "PATH",
@@ -152,10 +164,33 @@ pub fn run() {
     let cxx_pin = pin(Lang::Cpp, "c++");
     let lang = project.as_ref().map(|(l, _)| *l);
     let mut problems = 0;
-    if check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::C) {
+    let managed = manifest::load(Path::new(".")).ok().and_then(|m| crate::zig::command_for(&m));
+    if let Some(w) = manifest::load(Path::new(".")).ok().and_then(|m| crate::zig::system_library_warning(&m)) {
+        println!("zig: {} ({w})", yellow("warning"));
+    }
+    if let Some(found) = &managed {
+        // The project builds with zig, so the system compilers do not matter.
+        match found {
+            Ok(cmd) => {
+                let probe = project.as_ref().map(|(_, s)| s.as_str());
+                let lang = project.as_ref().map(|(l, _)| *l).unwrap_or(Lang::C);
+                let pinned = probe.map(|s| (s, if lang == Lang::C { "c" } else { "c++" }));
+                if check("zig", cmd, pinned) {
+                    problems += 1;
+                }
+            }
+            Err(e) => {
+                println!("zig: {} ({e})", red("missing"));
+                problems += 1;
+            }
+        }
+    } else if check("c", &c_compiler(), c_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::C)
+    {
         problems += 1;
     }
-    if check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l))) && needs_compiler(lang, Lang::Cpp)
+    if managed.is_none()
+        && check("cpp", &cxx_compiler(), cxx_pin.as_ref().map(|(s, l)| (s.as_str(), *l)))
+        && needs_compiler(lang, Lang::Cpp)
     {
         problems += 1;
     }
@@ -165,7 +200,9 @@ pub fn run() {
         }
     }
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    for f in checks(&root, &Cache::standard(), &crate::install::default_prefix(), &Env::real()) {
+    // zig brings its own archiver.
+    let env = Env { has_ar: managed.is_some() || Env::real().has_ar, ..Env::real() };
+    for f in checks(&root, &Cache::standard(), &crate::install::default_prefix(), &env) {
         let (tag, color): (&str, fn(&str) -> String) = match f.level {
             Level::Ok => ("ok", green),
             Level::Warn => ("warning", yellow),
@@ -307,5 +344,16 @@ mod tests {
         assert!(checks(&root, &cache, &prefix, &env()).iter().any(|f| f.name == "PATH" && f.level == Level::Warn));
         let on_path = Env { path_dirs: vec![prefix.join("bin")], ..env() };
         assert!(checks(&root, &cache, &prefix, &on_path).iter().all(|f| f.name != "PATH"));
+    }
+
+    #[test]
+    fn a_path_entry_spelled_differently_still_counts_as_the_prefix_bin() {
+        let (root, cache, prefix) = project("pathspell");
+        std::fs::create_dir_all(prefix.join("share/cforge/receipts")).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        // The same folder through a `..` and a trailing slash.
+        let odd = prefix.join("share").join("..").join("bin").join("");
+        let env = Env { path_dirs: vec![odd], ..env() };
+        assert!(checks(&root, &cache, &prefix, &env).iter().all(|f| f.name != "PATH"));
     }
 }

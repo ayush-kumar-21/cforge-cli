@@ -266,8 +266,10 @@ fn commands_for_later_stages_say_so_instead_of_failing_oddly() {
     let out = run(&base, &["bindings", "x"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("not available"), "{}", text(&out.stderr));
+    // A name cforge never had fails as an unknown command, not by running anything.
     let out = run(&base, &["new-objc-app", "x"]);
-    assert!(text(&out.stderr).contains("not supported"), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("unknown command"), "{}", text(&out.stderr));
 }
 
 #[test]

@@ -9,6 +9,71 @@ pub struct InstalledFile {
     /// Relative to the prefix, with `/`.
     pub path: String,
     pub sha256: String,
+    /// Folders (relative to the prefix, with `/`) that installing this file
+    /// created, so uninstall removes those and never one that was already there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
+}
+
+/// Held while a prefix is being changed, so two installs or uninstalls into
+/// it cannot interleave their file and receipt writes.
+pub struct PrefixLock(PathBuf);
+
+impl PrefixLock {
+    pub fn acquire(prefix: &Path) -> Result<PrefixLock, String> {
+        std::fs::create_dir_all(prefix).map_err(|e| format!("{}: {e}", prefix.display()))?;
+        let path = prefix.join(".cforge.lock");
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    let _ = write!(f, "{}", std::process::id());
+                    return Ok(PrefixLock(path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // A lock this old belongs to a run that died.
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(600));
+                    if !stale {
+                        return Err(format!(
+                            "another cforge is installing into {} (if none is running, delete {})",
+                            prefix.display(),
+                            path.display()
+                        ));
+                    }
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        Err(format!("could not lock {}", prefix.display()))
+    }
+}
+
+impl Drop for PrefixLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `dir` and the folders above it (up to `prefix`) that do not exist yet,
+/// as receipt paths.
+fn missing_dirs(prefix: &Path, dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut d = dir;
+    while d != prefix && !d.exists() {
+        if let Ok(rel) = d.strip_prefix(prefix) {
+            out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+        }
+        match d.parent() {
+            Some(p) => d = p,
+            None => break,
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +218,7 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
     }
     let mut done: Vec<InstalledFile> = Vec::new();
     let mut created: Vec<PathBuf> = Vec::new();
+    let mut made: Vec<String> = Vec::new();
     for (disk, to, dest, exec) in plan {
         let step = (|| {
             // Checked again right before writing: the checks above ran earlier.
@@ -163,21 +229,29 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
                 return Err(format!("{} appeared since the check; not replacing it", dest.display()));
             }
             let data = std::fs::read(disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+            let mut dirs = Vec::new();
             if let Some(dir) = dest.parent() {
+                dirs = missing_dirs(&prefix, dir);
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                made.extend(dirs.iter().cloned());
             }
             let existed = dest.exists();
             write_atomic(&dest, &data, exec)?;
             if !existed {
                 created.push(dest.clone());
             }
-            Ok::<_, String>(InstalledFile { path: to, sha256: crate::sha256::hex(&data) })
+            Ok::<_, String>(InstalledFile { path: to, sha256: crate::sha256::hex(&data), dirs })
         })();
         match step {
             Ok(f) => done.push(f),
             Err(e) => {
                 for c in &created {
                     let _ = std::fs::remove_file(c);
+                }
+                // Deepest first; only if empty, so nothing else is touched.
+                made.sort_by_key(|d| std::cmp::Reverse(d.len()));
+                for d in &made {
+                    let _ = std::fs::remove_dir(prefix.join(d));
                 }
                 return Err(e);
             }
@@ -186,6 +260,14 @@ pub fn install_files(prefix: &Path, s: &Shipped, force: bool) -> Result<Vec<Inst
     // Files an earlier install put there that this one no longer ships: remove
     // them if they are still as installed, so uninstall stays exact.
     if let Ok(Some(old)) = load_receipt(&prefix, &s.name) {
+        // Folders an earlier install made are still this program's to clean up.
+        if let Some(first) = done.first_mut() {
+            for d in old.files.iter().flat_map(|f| f.dirs.iter()) {
+                if !first.dirs.contains(d) {
+                    first.dirs.push(d.clone());
+                }
+            }
+        }
         for f in old.files.iter().filter(|f| !done.iter().any(|d| d.path == f.path)) {
             let path = prefix.join(&f.path);
             if safe_receipt_path(&f.path)
@@ -207,6 +289,14 @@ pub fn write_receipt(prefix: &Path, r: &Receipt) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    if let Ok(Some(old)) = load_receipt(prefix, &r.name) {
+        if old.source != r.source {
+            eprintln!(
+                "warning: replaced {} {} that came from {} with one from {}",
+                r.name, old.version, old.source, r.source
+            );
+        }
+    }
     let body = toml::to_string_pretty(r).map_err(|e| e.to_string())?;
     write_atomic(&path, body.as_bytes(), false)
 }
@@ -218,6 +308,9 @@ pub fn uninstall(prefix: &Path, name: &str) -> Result<Vec<String>, String> {
     let r =
         load_receipt(&prefix, name)?.ok_or_else(|| format!("{name:?} is not installed under {}", prefix.display()))?;
     let mut warnings = Vec::new();
+    // Only folders the install made are removed, and only when empty.
+    let made: std::collections::HashSet<PathBuf> =
+        r.files.iter().flat_map(|f| &f.dirs).filter(|d| safe_receipt_path(d)).map(|d| prefix.join(d)).collect();
     for f in &r.files {
         let path = prefix.join(&f.path);
         if !safe_receipt_path(&f.path) || linked_component(&prefix, &path).is_some() {
@@ -227,13 +320,6 @@ pub fn uninstall(prefix: &Path, name: &str) -> Result<Vec<String>, String> {
         match std::fs::read(&path) {
             Ok(data) if crate::sha256::hex(&data) == f.sha256 => {
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut dir = path.parent().map(Path::to_path_buf);
-                while let Some(d) = dir {
-                    if d == prefix || !d.starts_with(&prefix) || std::fs::remove_dir(&d).is_err() {
-                        break;
-                    }
-                    dir = d.parent().map(Path::to_path_buf);
-                }
             }
             Ok(_) => warnings.push(format!("left {} alone: it changed since it was installed", f.path)),
             Err(_) => warnings.push(format!("{} was already gone", f.path)),
@@ -241,12 +327,21 @@ pub fn uninstall(prefix: &Path, name: &str) -> Result<Vec<String>, String> {
     }
     let rp = receipt_path(&prefix, name)?;
     std::fs::remove_file(&rp).map_err(|e| format!("{}: {e}", rp.display()))?;
+    // The receipt folders are cforge's own; `share` itself may be someone else's.
+    let keep = prefix.join("share");
     let mut dir = rp.parent().map(Path::to_path_buf);
     while let Some(d) = dir {
-        if d == prefix || std::fs::remove_dir(&d).is_err() {
+        if d == prefix || d == keep || std::fs::remove_dir(&d).is_err() {
             break;
         }
         dir = d.parent().map(Path::to_path_buf);
+    }
+    // Deepest first, so a folder goes only after what was inside it (the
+    // receipt folders above are already gone).
+    let mut made: Vec<PathBuf> = made.into_iter().filter(|d| linked_component(&prefix, d).is_none()).collect();
+    made.sort_by_key(|d| std::cmp::Reverse(d.as_os_str().len()));
+    for d in made {
+        let _ = std::fs::remove_dir(d);
     }
     Ok(warnings)
 }
@@ -308,6 +403,7 @@ pub fn install_source(
         }
         s.files.retain(|f| !f.1.starts_with("bin/") || f.1 == want);
     }
+    let _lock = PrefixLock::acquire(prefix)?;
     let files = install_files(prefix, &s, force)?;
     let (shown, resolved) = match &source {
         Source::Git { url, tag, rev } => (url.clone(), tag.clone().or_else(|| rev.clone()).unwrap_or_default()),
@@ -378,6 +474,7 @@ pub fn install_project(args: &[String]) -> Result<(), String> {
     crate::toolchain::ensure_compiler_selected();
     let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
     let s = crate::package::shipped(&root, &m, mode, &plan)?;
+    let _lock = PrefixLock::acquire(&prefix)?;
     let files = install_files(&prefix, &s, force)?;
     let n = files.len();
     write_receipt(
@@ -400,6 +497,7 @@ pub fn uninstall_cmd(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let prefix = prefix_arg(&mut args)?;
     let [name] = args.as_slice() else { return Err("usage: cforge uninstall <name> [--prefix <dir>]".into()) };
+    let _lock = if prefix.is_dir() { Some(PrefixLock::acquire(&prefix)?) } else { None };
     for w in uninstall(&prefix, name)? {
         eprintln!("warning: {w}");
     }
@@ -450,6 +548,43 @@ mod tests {
         ("include/demo/d.h", "h", false),
         ("lib/libdemo.a", "ar", false),
     ];
+
+    #[test]
+    fn two_installs_cannot_hold_a_prefix_at_once_and_the_lock_is_released() {
+        let d = temp("lock");
+        let first = PrefixLock::acquire(&d).unwrap();
+        let e = PrefixLock::acquire(&d).map(|_| ()).unwrap_err();
+        assert!(e.contains("another cforge"), "{e}");
+        drop(first);
+        assert!(PrefixLock::acquire(&d).is_ok());
+    }
+
+    #[test]
+    fn uninstall_removes_the_folders_install_made_but_not_ones_that_were_already_there() {
+        let d = temp("dirs");
+        let s = shipped(&d, SET);
+        let prefix = d.join("prefix");
+        std::fs::create_dir_all(prefix.join("include")).unwrap(); // the user's own, empty
+        let files = install_files(&prefix, &s, false).unwrap();
+        write_receipt(&prefix, &receipt(&s, files)).unwrap();
+        assert!(prefix.join("include/demo/d.h").is_file());
+        uninstall(&prefix, "demo").unwrap();
+        assert!(prefix.join("include").is_dir(), "a folder that was there before stays");
+        assert!(!prefix.join("include/demo").exists() && !prefix.join("lib").exists() && !prefix.join("bin").exists());
+    }
+
+    #[test]
+    fn a_reinstall_keeps_track_of_the_folders_the_first_install_made() {
+        let d = temp("dirs2");
+        let s = shipped(&d, SET);
+        let prefix = d.join("prefix");
+        for _ in 0..2 {
+            let files = install_files(&prefix, &s, false).unwrap();
+            write_receipt(&prefix, &receipt(&s, files)).unwrap();
+        }
+        uninstall(&prefix, "demo").unwrap();
+        assert!(!prefix.join("lib").exists() && !prefix.join("include").exists());
+    }
 
     #[test]
     fn install_copies_programs_libraries_and_headers_under_the_prefix() {
@@ -584,7 +719,10 @@ mod tests {
         let victim = d.join("victim.txt");
         std::fs::write(&victim, "keep").unwrap();
         let s = shipped(&d, &[("bin/demo", "x", true)]);
-        let r = receipt(&s, vec![InstalledFile { path: "../victim.txt".into(), sha256: crate::sha256::hex(b"keep") }]);
+        let r = receipt(
+            &s,
+            vec![InstalledFile { path: "../victim.txt".into(), sha256: crate::sha256::hex(b"keep"), dirs: vec![] }],
+        );
         std::fs::create_dir_all(&prefix).unwrap();
         write_receipt(&prefix, &r).unwrap();
         let w = uninstall(&prefix, "demo").unwrap();

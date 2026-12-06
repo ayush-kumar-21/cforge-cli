@@ -70,6 +70,38 @@ fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     Ok(found.into_iter().filter(|p| dir.join(p).is_file()).collect())
 }
 
+/// A `[dependencies.<name>.build]` table to paste, worked out from what the
+/// library holds: one `folder/*.ext` pattern per folder with sources in it
+/// (cforge patterns have no `**`), and the folder its headers live in. Only
+/// plain names are used, so nothing odd in a file name reaches the table.
+fn suggest_table(name: &str, dir: &Path, sources: &[PathBuf]) -> String {
+    let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "._-/+".contains(c));
+    let mut patterns: Vec<String> = Vec::new();
+    for f in sources.iter().filter(|f| plan::source_lang(f).is_some()) {
+        let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        let (folder, file) = rel.rsplit_once('/').unwrap_or(("", &rel));
+        let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
+        let pattern = if folder.is_empty() { format!("*.{ext}") } else { format!("{folder}/*.{ext}") };
+        if plain(folder) && plain(ext) && !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+    patterns.sort();
+    let include = if dir.join("include").is_dir() {
+        "include"
+    } else if ["src", "source", "lib"].iter().any(|d| dir.join(d).is_dir()) && {
+        let mut all = Vec::new();
+        crate::build::walk_files(&dir.join("src"), &|_| true, &mut Default::default(), &mut all);
+        all.iter().any(|f| f.extension().is_some_and(|e| e == "h" || e == "hpp"))
+    } {
+        "src"
+    } else {
+        "."
+    };
+    let list = patterns.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(", ");
+    format!("[dependencies.{name}.build]\nsources = [{list}]\ninclude = [{include:?}]")
+}
+
 /// How to build the dependency `d` whose sources are in `dir`.
 pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     let name = &d.name;
@@ -121,7 +153,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             if let Some(f) = all.iter().find(|f| plan::source_lang(f).is_some()) {
                 let shown = f.strip_prefix(dir).unwrap_or(f).display().to_string().replace('\\', "/");
                 return Err(format!(
-                    "dependency {name:?} has source files (such as {shown:?}) but no cforge.toml; add a [dependencies.{name}.build] table with sources = [...] (and include = [...])"
+                    "dependency {name:?} has source files (such as {shown:?}) but no cforge.toml. Add this to your cforge.toml (check it against the library's own build files: it may need fewer files, or a different standard) and run again:\n\n{}",
+                    suggest_table(name, dir, &all)
                 ));
             }
         }
@@ -514,6 +547,25 @@ mod tests {
         }
         let ok = prepare(&dep("fmt", spec(&["src/*.cc"], &["include"])), &dir);
         assert!(ok.is_ok(), "a build table makes it buildable");
+    }
+
+    #[test]
+    fn the_error_for_a_library_without_a_manifest_includes_a_table_to_paste() {
+        let dir = tree(
+            "suggest",
+            &[
+                ("include/z.h", "int z(void);\n"),
+                ("src/z.c", "int z(void){return 1;}\n"),
+                ("src/util/u.c", "int u(void){return 2;}\n"),
+                ("src/odd name.c", "int o(void){return 3;}\n"),
+            ],
+        );
+        let e = prepare(&dep("zed", None), &dir).map(|_| ()).unwrap_err();
+        assert!(e.contains("[dependencies.zed.build]"), "{e}");
+        assert!(e.contains("sources = [\"src/*.c\", \"src/util/*.c\"]"), "{e}");
+        assert!(e.contains("include = [\"include\"]"), "{e}");
+        // The table it prints is accepted as written.
+        assert!(prepare(&dep("zed", spec(&["src/*.c", "src/util/*.c"], &["include"])), &dir).is_ok());
     }
 
     #[test]
