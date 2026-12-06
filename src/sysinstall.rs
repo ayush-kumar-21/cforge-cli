@@ -315,6 +315,9 @@ pub fn rpm(files: &[Entry], m: &Meta) -> Result<Vec<u8>, String> {
         (1125, s("gzip")),
         (1126, s("9")),
         (5011, V::I32(vec![8])),
+        // rpm wants to know what the compressed payload should hash to (algorithm 8 is SHA-256).
+        (5092, V::Strs(vec![crate::sha256::hex(&payload)])),
+        (5093, V::I32(vec![8])),
     ];
     let main = header(&mut tags, 63);
 

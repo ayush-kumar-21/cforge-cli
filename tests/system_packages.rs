@@ -153,7 +153,23 @@ fn a_real_project_becomes_an_msi_that_installs_runs_and_uninstalls() {
         .join("bin")
         .join("hello.exe");
     let (code, log) = msiexec("/i", "install.log");
-    assert!(matches!(code, Some(0) | Some(3010)), "install failed with {code:?}:\n{log}");
+    if !matches!(code, Some(0) | Some(3010)) {
+        // Ask Windows Installer itself why it will not open the package.
+        let script = format!(
+            "$ErrorActionPreference='Stop'; try {{ $i = New-Object -ComObject WindowsInstaller.Installer; \
+             $db = $i.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$i,@('{}',0)); \
+             foreach ($t in 'Property','Directory','Component','Feature','File','Media') {{ \
+               try {{ $v = $db.OpenView('SELECT * FROM ' + $t); $v.Execute(); $n=0; while ($v.Fetch() -ne $null) {{ $n++ }}; \"$t rows: $n\" }} \
+               catch {{ \"$t failed: $($_.Exception.Message)\" }} }} }} catch {{ \"open failed: $($_.Exception.Message)\" }}",
+            msi.display()
+        );
+        let why = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .map(|o| text(&o))
+            .unwrap_or_default();
+        panic!("install failed with {code:?}:\n{log}\nWindows Installer says:\n{why}");
+    }
     assert!(program.is_file(), "{program:?} was not installed:\n{log}");
     let ran = Command::new(&program).output().expect("the installed program must start");
     println!("installed hello.exe exited with {:?}", ran.status.code());

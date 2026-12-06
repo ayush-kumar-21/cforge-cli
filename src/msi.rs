@@ -503,7 +503,7 @@ fn summary(meta: &Meta, package_code: &str, x64: bool) -> Vec<u8> {
     props.push((15, int_prop(2)));
     props.push((18, str_prop("cforge")));
     props.push((19, int_prop(2)));
-    let header = 8 + 4 * props.len() as u32;
+    let header = 8 + 8 * props.len() as u32; // size, count, then (id, offset) per property
     let mut index = Vec::new();
     let mut values: Vec<u8> = Vec::new();
     for (id, v) in &props {
@@ -911,5 +911,38 @@ mod tests {
         let cab = &streams.iter().find(|s| s.0 == encode_name("cab1.cab", false)).unwrap().1;
         assert_eq!(&cab[..4], b"MSCF");
         assert_eq!(guid(&["a"]).len(), 38);
+    }
+
+    #[test]
+    fn the_summary_stream_lists_each_property_where_its_index_says() {
+        let meta = Meta {
+            name: "demo".into(),
+            version: "1.0.0".into(),
+            description: "A demo".into(),
+            maintainer: "Dev".into(),
+            license: "MIT".into(),
+        };
+        let b = summary(&meta, "{GUID}", true);
+        let section = le32(&b, 44) as usize; // where the property section starts
+        let (size, count) = (le32(&b, section) as usize, le32(&b, section + 4) as usize);
+        assert_eq!(size, b.len() - section, "the section runs to the end of the stream");
+        let mut seen = std::collections::BTreeMap::new();
+        for k in 0..count {
+            let (id, off) = (le32(&b, section + 8 + k * 8), le32(&b, section + 8 + k * 8 + 4) as usize);
+            assert!(off >= 8 + count * 8 && off < size, "property {id} points into the values");
+            let at = section + off;
+            let kind = le32(&b, at);
+            let val = if kind == 30 {
+                String::from_utf8_lossy(&b[at + 8..at + 8 + le32(&b, at + 4) as usize - 1]).into_owned()
+            } else {
+                le32(&b, at + 4).to_string()
+            };
+            seen.insert(id, val);
+        }
+        assert_eq!(seen[&2], "Installation Database");
+        assert_eq!(seen[&7], "x64;1033");
+        assert_eq!(seen[&9], "{GUID}");
+        assert_eq!(seen[&14], "200");
+        assert_eq!(seen[&1], "1252");
     }
 }
