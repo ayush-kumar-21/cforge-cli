@@ -109,9 +109,11 @@ fn a_real_project_becomes_an_installable_deb_and_rpm() {
         assert!(info.contains("Name        : hello") && info.contains("Version     : 0.1.0"), "{info}");
         let list = out(Command::new("rpm").args(["-qlp"]).arg(&rpm_file));
         assert!(list.contains("/usr/bin/hello"), "{list}");
+        let verbose = Command::new("rpm").args(["-Kv", "--nosignature"]).arg(&rpm_file).output().unwrap();
+        println!("rpm -Kv:\n{}", text(&verbose));
         let check = out(Command::new("rpm").args(["-K", "--nosignature"]).arg(&rpm_file));
         println!("rpm -K: {check}");
-        assert!(!check.to_lowercase().contains("not ok"), "{check}");
+        assert!(!check.to_lowercase().contains("not ok"), "{check}\n{}", text(&verbose));
     } else {
         println!("rpm not found: .rpm not checked by rpm");
     }
