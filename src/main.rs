@@ -94,7 +94,7 @@ pub fn usage() -> ! {
     row("doc", "", "Write HTML documentation to build/doc with Doxygen (must be installed)");
     println!();
     println!("TOOL MANAGEMENT");
-    row("self-update", "", "Rebuild/reinstall cforge from its source or latest release");
+    row("self-update", "[--latest]", "Reinstall cforge from the latest release (--latest: the newest build of main)");
     row("self-uninstall", "", "Remove cforge and its PATH entry");
     println!();
     println!("GLOBAL OPTIONS");
@@ -580,7 +580,7 @@ fn main() {
                 die(&e);
             }
         }
-        "self-update" => selfmgmt::update_self(),
+        "self-update" => selfmgmt::update_self(args),
         "self-uninstall" => selfmgmt::uninstall_self(),
         other => usage_error(&format!("unknown command '{other}' (see --help)")),
     }

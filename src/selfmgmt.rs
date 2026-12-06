@@ -40,6 +40,9 @@ fn release_asset_name() -> Option<&'static str> {
     }
 }
 
+/// The pre-release the `rolling` workflow keeps pointed at the newest main.
+const ROLLING_TAG: &str = "latest";
+
 fn asset_url(tag: &str, asset: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{asset}")
 }
@@ -210,11 +213,13 @@ fn download_asset(tag: &str, asset: &str, dest: &std::path::Path) -> bool {
 /// Primary update path: download the matching binary from the latest
 /// GitHub release, same idea as `uv self update`. Returns false (rather
 /// than exiting) so the caller can fall back to a local source rebuild.
-fn try_update_from_release() -> bool {
+fn try_update_from_release(rolling: bool) -> bool {
     let Some(asset) = release_asset_name() else {
         return false;
     };
-    let Some(tag) = resolve_release_tag() else {
+    // `--latest`: the rolling pre-release rebuilt from main on every merge.
+    let tag = if rolling { Some(ROLLING_TAG.to_string()) } else { resolve_release_tag() };
+    let Some(tag) = tag else {
         eprintln!(
             "Warning: could not determine which release to install (GitHub may be rate-limiting \
              this IP); trying a local source rebuild instead."
@@ -320,12 +325,21 @@ fn dry_run_notice(action: &str) -> bool {
     }
 }
 
-pub fn update_self() {
+pub fn update_self(args: &[String]) {
+    let rolling = args.iter().any(|a| a == "--latest");
+    if let Some(bad) = args.iter().find(|a| *a != "--latest") {
+        eprintln!("Error: unknown option '{bad}' for self-update (the only one is --latest)");
+        std::process::exit(2);
+    }
     if dry_run_notice(&format!("replace {} with the latest release", installed_path().display())) {
         return;
     }
-    if try_update_from_release() {
+    if try_update_from_release(rolling) {
         return;
+    }
+    if rolling {
+        eprintln!("Error: could not install the rolling build from main; nothing was changed.");
+        std::process::exit(1);
     }
     update_from_source();
 }

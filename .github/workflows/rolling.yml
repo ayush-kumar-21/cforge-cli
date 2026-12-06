@@ -1,0 +1,91 @@
+name: rolling
+
+# Every commit that lands on main (a merged pull request) is tested, built for
+# the four platforms and published as the rolling "latest" pre-release, which
+# `cforge self-update --latest` installs (checksum-verified, like releases).
+# It is a pre-release with its own tag, so it never becomes "Latest" on GitHub,
+# never touches a version number, and does not trigger release.yml (v*.*.* only).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, newest wins: a slow build must not overwrite a newer one.
+concurrency:
+  group: rolling
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: cforge-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: cforge-macos-x86_64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: cforge-linux-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: cforge-windows-x86_64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Stage binary (Unix)
+        if: runner.os != 'Windows'
+        run: cp target/${{ matrix.target }}/release/cforge ${{ matrix.asset }}
+      - name: Stage binary (Windows)
+        if: runner.os == 'Windows'
+        run: copy target\${{ matrix.target }}\release\cforge.exe ${{ matrix.asset }}
+      # Same bare-digest format `self-update` expects (see release.yml).
+      - name: Checksum (Unix)
+        if: runner.os != 'Windows'
+        run: shasum -a 256 ${{ matrix.asset }} | cut -d' ' -f1 > ${{ matrix.asset }}.sha256
+      - name: Checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          (Get-FileHash -Algorithm SHA256 '${{ matrix.asset }}').Hash.ToLower() |
+            Out-File -NoNewline -Encoding ascii '${{ matrix.asset }}.sha256'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Move the rolling tag to this commit and publish
+        run: |
+          ls -l dist
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          gh release view latest >/dev/null 2>&1 || \
+            gh release create latest --prerelease --title "Latest build of main" --notes "Rolling build of main."
+          gh release upload latest dist/* --clobber
+          gh release edit latest --prerelease --notes "Rolling build of main at ${GITHUB_SHA}. Install with: cforge self-update --latest"

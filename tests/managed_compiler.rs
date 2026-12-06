@@ -129,3 +129,13 @@ fn an_unlisted_version_is_refused_without_a_hash_and_scope_needs_a_compiler() {
     let out = run(&base, &cache, &["new", "q", "--scope", "isolated"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
+
+#[test]
+fn self_update_takes_only_latest_and_dry_run_changes_nothing() {
+    let base = scratch("selfupdate");
+    let cache = base.join("cache");
+    let bad = run(&base, &cache, &["self-update", "--nightly"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
+    let dry = run(&base, &cache, &["self-update", "--latest", "--dry-run"]);
+    ok(&dry, "self-update --latest --dry-run");
+}
