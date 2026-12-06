@@ -37,13 +37,19 @@ fn out(cmd: &mut Command) -> String {
 #[test]
 fn bad_formats_and_other_systems_are_refused_before_any_build() {
     let base = scratch("refuse");
-    let bad = run(&base, &["package", "--format", "msi2"]);
+    let bad = run(&base, &["package", "--format", "zip2"]);
     assert!(!bad.status.success() && text(&bad).contains("unknown --format"), "{}", text(&bad));
     if !cfg!(target_os = "linux") {
         let new = run(&base, &["new", "p", "--lang", "c", "--template", "console-app"]);
         assert!(new.status.success(), "{}", text(&new));
         let deb = run(&base.join("p"), &["package", "--format", "deb"]);
         assert!(!deb.status.success() && text(&deb).contains("run `cforge package` on Linux"), "{}", text(&deb));
+    }
+    if !cfg!(windows) {
+        let new = run(&base, &["new", "q", "--lang", "c", "--template", "console-app"]);
+        assert!(new.status.success(), "{}", text(&new));
+        let msi = run(&base.join("q"), &["package", "--format", "msi"]);
+        assert!(!msi.status.success() && text(&msi).contains("on Windows"), "{}", text(&msi));
     }
 }
 
@@ -109,4 +115,47 @@ fn a_real_project_becomes_an_installable_deb_and_rpm() {
     } else {
         println!("rpm not found: .rpm not checked by rpm");
     }
+}
+
+#[test]
+#[ignore = "builds with the system compiler; installs with msiexec (Windows, needs administrator)"]
+fn a_real_project_becomes_an_msi_that_installs_runs_and_uninstalls() {
+    if !cfg!(windows) {
+        return;
+    }
+    let base = scratch("msi");
+    assert!(run(&base, &["new", "hello", "--lang", "c", "--template", "console-app"]).status.success());
+    let p = base.join("hello");
+    let toml = std::fs::read_to_string(p.join("cforge.toml"))
+        .unwrap()
+        .replace("[project]", "[project]\ndescription = \"Says hello\"\nmaintainer = \"Dev\"\nlicense = \"MIT\"");
+    std::fs::write(p.join("cforge.toml"), toml).unwrap();
+    std::fs::write(p.join("LICENSE"), "MIT\n").unwrap();
+    let pkg = run(&p, &["package", "--format", "msi"]);
+    assert!(pkg.status.success(), "{}", text(&pkg));
+    let msi = p.join("build/package/hello-0.1.0.msi");
+    assert!(msi.is_file(), "{msi:?}");
+    let first = std::fs::read(&msi).unwrap();
+    assert!(run(&p, &["package", "--format", "msi"]).status.success());
+    assert_eq!(first, std::fs::read(&msi).unwrap(), "an .msi must be reproducible");
+
+    let msiexec = |flag: &str, log: &str| {
+        let log = base.join(log);
+        let status =
+            Command::new("msiexec").arg(flag).arg(&msi).args(["/qn", "/l*v"]).arg(&log).status().expect("msiexec");
+        let text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        (status.code(), text)
+    };
+    let program = std::path::Path::new(&std::env::var("ProgramFiles").unwrap_or("C:\\Program Files".into()))
+        .join("hello")
+        .join("bin")
+        .join("hello.exe");
+    let (code, log) = msiexec("/i", "install.log");
+    assert!(matches!(code, Some(0) | Some(3010)), "install failed with {code:?}:\n{log}");
+    assert!(program.is_file(), "{program:?} was not installed:\n{log}");
+    let ran = Command::new(&program).output().expect("the installed program must start");
+    println!("installed hello.exe exited with {:?}", ran.status.code());
+    let (code, log) = msiexec("/x", "uninstall.log");
+    assert!(matches!(code, Some(0) | Some(3010)), "uninstall failed with {code:?}:\n{log}");
+    assert!(!program.exists(), "{program:?} is still there after uninstall");
 }

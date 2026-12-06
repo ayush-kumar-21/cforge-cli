@@ -155,6 +155,8 @@ pub enum Format {
     Archive,
     Deb,
     Rpm,
+    /// A Windows Installer package.
+    Msi,
 }
 
 /// `cforge package [--format archive|deb|rpm]`: build (release unless
@@ -166,9 +168,10 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             "archive" | "tar" | "zip" => Format::Archive,
             "deb" => Format::Deb,
             "rpm" => Format::Rpm,
-            other => return Err(format!("unknown --format {other:?} (expected archive|deb|rpm)")),
+            "msi" => Format::Msi,
+            other => return Err(format!("unknown --format {other:?} (expected archive|deb|rpm|msi)")),
         },
-        _ => return Err("usage: cforge package [--format archive|deb|rpm]".into()),
+        _ => return Err("usage: cforge package [--format archive|deb|rpm|msi]".into()),
     };
     package_as(format).map(|_| ())
 }
@@ -198,8 +201,12 @@ fn package_as(format: Format) -> Result<Option<PathBuf>, String> {
         }
         return Ok(None);
     }
-    if format != Format::Archive && crate::platform::os() != crate::platform::Os::Linux {
+    let host = crate::platform::os();
+    if matches!(format, Format::Deb | Format::Rpm) && host != crate::platform::Os::Linux {
         return Err("a .deb or .rpm holds Linux programs: run `cforge package` on Linux (a container works)".into());
+    }
+    if format == Format::Msi && host != crate::platform::Os::Windows {
+        return Err("an .msi holds Windows programs: run `cforge package --format msi` on Windows".into());
     }
     crate::toolchain::ensure_compiler_selected();
     let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
@@ -226,6 +233,25 @@ fn system_package(root: &Path, m: &Manifest, s: &Shipped, format: Format) -> Res
         maintainer: p.maintainer.clone().unwrap_or_else(|| "Unknown <unknown@example.invalid>".into()),
         license: p.license.clone().unwrap_or_else(|| "Unspecified".into()),
     };
+    if format == Format::Msi {
+        let mut files = Vec::new();
+        for (disk, rel, _) in &s.files {
+            let data = read(disk)?;
+            // Programs, libraries and headers keep their folders; LICENSE and README go to doc\.
+            let path = if ["bin/", "lib/", "include/"].iter().any(|p| rel.starts_with(p)) {
+                rel.clone()
+            } else {
+                format!("doc/{rel}")
+            };
+            files.push((path, data));
+        }
+        let bytes = crate::msi::msi(&files, &meta)?;
+        let dest =
+            root.join(&m.paths.build).join("package").join(format!("{}-{}.msi", clean(&p.name), clean(&p.version)));
+        let hash = write_bytes(bytes, &dest)?;
+        crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
+        return Ok(dest);
+    }
     let files = si::entries(s)?;
     let (bytes, file) = if format == Format::Deb {
         let name = si::deb_name(&p.name)?;

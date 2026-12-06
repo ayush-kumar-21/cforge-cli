@@ -49,7 +49,7 @@ installs one the first time a command needs it.
 **Languages:** C and C++. More languages are planned; Objective-C, Objective-C++
 and the Rust starter from older versions are not in this one.
 
-**Not here yet:** a Windows `.msi` installer
+**Not here yet:** code signing for installers
 (`.deb`, `.rpm`, `.msi`).
 
 ---
@@ -295,6 +295,12 @@ license = "MIT"
 
 The same inputs give the same bytes. The `.rpm` is unsigned and needs rpm 4.14
 (2017) or newer.
+
+On Windows, `cforge package --format msi` writes `build/package/<name>-<version>.msi`
+the same way (no WiX, no SDK): it installs per machine under
+`C:\Program Files\<name>\` as `bin\`, `lib\`, `include\` and `doc\`, and
+`msiexec /x` removes it. The version must be numbers like `1.2.3`, and the text
+fields plain ASCII. It does not change `PATH`, and it is not code-signed.
 
 ### Shared libraries
 

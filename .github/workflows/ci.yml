@@ -71,6 +71,7 @@ jobs:
       - name: Install rpm to check .rpm files
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y rpm
+      # Windows: also builds an .msi and installs, runs and removes it with msiexec.
       - run: cargo test --locked --test system_packages -- --ignored --nocapture --test-threads=1
       # Shared libraries (.so/.dylib/.dll) built with the system compiler and loaded by a real program.
       - run: cargo test --locked --test shared_libraries -- --ignored --nocapture --test-threads=1
