@@ -58,7 +58,8 @@ fn asset_url(tag: &str, asset: &str) -> String {
 /// limit, so it's only paid while there's no stable release to redirect
 /// to — once cforge ships one, this reverts to the cheap path on its own.
 fn resolve_release_tag() -> Option<String> {
-    redirect_tag().or_else(api_latest_tag)
+    // The rolling build is only ever installed on request (`--latest`), never as "the newest release".
+    redirect_tag().filter(|t| t != ROLLING_TAG).or_else(api_latest_tag)
 }
 
 fn redirect_tag() -> Option<String> {
@@ -118,11 +119,12 @@ fn api_latest_tag() -> Option<String> {
 /// body, a rate-limit message, an empty release list) naturally yields
 /// `None` here without any special-casing.
 fn parse_first_tag_name(body: &str) -> Option<String> {
-    let after_key = body.split_once("\"tag_name\"")?.1;
-    let after_colon = after_key.split_once(':')?.1.trim_start();
-    let quoted = after_colon.strip_prefix('"')?;
-    let (tag, _) = quoted.split_once('"')?;
-    Some(tag.to_string())
+    // The rolling pre-release is skipped: it is not a numbered release.
+    body.split("\"tag_name\"").skip(1).find_map(|rest| {
+        let quoted = rest.split_once(':')?.1.trim_start().strip_prefix('"')?;
+        let (tag, _) = quoted.split_once('"')?;
+        (tag != ROLLING_TAG).then(|| tag.to_string())
+    })
 }
 
 /// Fetches the `<asset>.sha256` published alongside each release binary by
@@ -430,6 +432,13 @@ mod tests {
     /// colon, `tag_name` not the first key in the object. Captured live
     /// from the real endpoint, not guessed, since a hand-rolled parser is
     /// only as good as the fixture it's checked against.
+    #[test]
+    fn the_rolling_build_is_never_picked_as_the_newest_release() {
+        let body = r#"[{"tag_name":"latest","prerelease":true},{"tag_name":"v0.3.0"},{"tag_name":"v0.2.0"}]"#;
+        assert_eq!(parse_first_tag_name(body).as_deref(), Some("v0.3.0"));
+        assert_eq!(parse_first_tag_name(r#"[{"tag_name":"latest"}]"#), None);
+    }
+
     #[test]
     fn extracts_tag_name_from_a_real_response() {
         let body = r#"[{"url":"https://api.github.com/repos/o/r/releases/1","tag_name":"v0.1.0","draft":false,"prerelease":true}]"#;

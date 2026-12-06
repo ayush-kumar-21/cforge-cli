@@ -12,10 +12,12 @@ on:
 permissions:
   contents: read
 
-# One at a time, newest wins: a slow build must not overwrite a newer one.
+# One at a time: a run that is publishing is never cancelled halfway (that would
+# leave binaries from two commits side by side); a newer merge waits, and only
+# the newest waiting one runs.
 concurrency:
   group: rolling
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify:
