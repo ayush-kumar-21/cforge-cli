@@ -48,7 +48,32 @@ pub struct Options {
     pub compile_only: bool,
 }
 
-const EXE: &str = std::env::consts::EXE_SUFFIX;
+/// Program suffix for the system being built for: the target's when cross-compiling.
+fn exe_suffix(target: Option<&str>) -> &'static str {
+    match target {
+        Some(t) if t.contains("windows") => ".exe",
+        Some(_) => "",
+        None => std::env::consts::EXE_SUFFIX,
+    }
+}
+
+/// File name of a shared library for the system being built for.
+fn shared_name(name: &str, target: Option<&str>) -> String {
+    let windows = target.map_or(cfg!(windows), |t| t.contains("windows"));
+    let mac = target.map_or(cfg!(target_os = "macos"), |t| t.contains("macos"));
+    if windows {
+        format!("{name}.dll")
+    } else if mac {
+        format!("lib{name}.dylib")
+    } else {
+        format!("lib{name}.so")
+    }
+}
+
+/// The compiler command for a cross build: zig, told which system to build for.
+pub fn cross_command(zig: &str, target: &str) -> String {
+    format!("{zig} -target {target}")
+}
 
 pub fn source_lang(p: &Path) -> Option<Lang> {
     match p.extension()?.to_str()? {
@@ -61,6 +86,16 @@ pub fn source_lang(p: &Path) -> Option<Lang> {
 /// The compiler for the project's language: the manifest pin if any, else
 /// the platform choice. `cl` is refused because its flags differ from GCC's.
 pub fn compiler(m: &Manifest, root: &Path) -> Result<String, String> {
+    if let Some(target) = crate::flags::get().target {
+        // Only the managed zig can build for another system. The project's own
+        // pick if it has one, else the shared default.
+        let (version, scope) = match &m.toolchain.managed {
+            Some(spec) => (crate::zig::parse_spec(spec)?, crate::zig::scope_of(&m.toolchain)),
+            None => (crate::zig::DEFAULT_VERSION.to_string(), crate::zig::Scope::Shared),
+        };
+        let zig = crate::zig::compiler_command(m.project.language, &version, scope)?;
+        return Ok(cross_command(&zig, &target));
+    }
     if let Some(spec) = &m.toolchain.managed {
         // The version was checked when the manifest was loaded.
         let version = crate::zig::parse_spec(spec)?;
@@ -174,8 +209,19 @@ impl Ctx {
     }
 
     fn link_as(&mut self, output: &Path, inputs: Vec<PathBuf>, test: bool) {
+        self.link_step(output, inputs, test, false)
+    }
+
+    fn link_step(&mut self, output: &Path, inputs: Vec<PathBuf>, test: bool, shared: bool) {
         // CFLAGS/CXXFLAGS go to the link too: -fsanitize, -pthread, -m32 need it.
         let mut argv = compiler_argv(&self.compiler);
+        if shared {
+            argv.push("-shared".into());
+            // A dylib otherwise remembers the path it was built at, and programs fail to load it elsewhere.
+            if let Some(file) = output.file_name().map(|f| f.to_string_lossy()).filter(|f| f.ends_with(".dylib")) {
+                argv.push(format!("-Wl,-install_name,@rpath/{file}"));
+            }
+        }
         argv.extend(self.extra.iter().cloned());
         argv.extend(inputs.iter().map(|i| i.to_string_lossy().into_owned()));
         argv.push("-o".into());
@@ -253,6 +299,9 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
     crate::manifest::validate_standard(lang, &std)?;
     let (dev_deps, main_deps): (Vec<&crate::deps::build::Built>, Vec<&crate::deps::build::Built>) =
         extras.deps.iter().partition(|d| d.dev);
+    let target_flag = crate::flags::get().target;
+    let target = target_flag.as_deref();
+    let exe = exe_suffix(target);
     let mut cx = Ctx {
         compiler: compiler(m, root)?,
         std,
@@ -270,7 +319,11 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             .link
             .libs
             .iter()
-            .chain(if cfg!(windows) { m.link.windows.iter() } else { [].iter() })
+            .chain(if target.map_or(cfg!(windows), |t| t.contains("windows")) {
+                m.link.windows.iter()
+            } else {
+                [].iter()
+            })
             .cloned()
             .collect(),
         steps: Vec::new(),
@@ -290,11 +343,15 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
     if kind != Kind::HeaderOnly && main_srcs.is_empty() {
         return Err(format!("no source files found in {}/", m.paths.src));
     }
+    // Code in a shared library must be position-independent (Windows DLLs always are).
+    if kind == Kind::Shared && !target.map_or(cfg!(windows), |t| t.contains("windows")) {
+        cx.extra.push("-fPIC".into());
+    }
     let main_objs: Vec<PathBuf> = main_srcs.iter().map(|s| cx.object(s)).collect();
     let archive = cx.mode_dir.join(format!("lib{name}.a"));
     match kind {
         Kind::Bin => {
-            let out = cx.mode_dir.join(format!("{name}{EXE}"));
+            let out = cx.mode_dir.join(format!("{name}{exe}"));
             cx.link(&out, main_objs.clone());
             targets.push(Target { name: name.clone(), output: out, is_test: false, is_bench: false, is_bin: true });
         }
@@ -308,12 +365,19 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
                 is_bin: false,
             });
         }
+        Kind::Shared => {
+            let out = cx.mode_dir.join(shared_name(name, target));
+            cx.link_step(&out, main_objs.clone(), false, true);
+            targets.push(Target { name: name.clone(), output: out, is_test: false, is_bench: false, is_bin: false });
+        }
         Kind::HeaderOnly => {}
     }
 
     // What a test (or an extra program) links besides its own objects.
     let shared: Vec<PathBuf> = match kind {
         Kind::Lib => vec![archive.clone()],
+        // Tests link the library's own objects, so they run without a library path.
+        Kind::Shared => main_objs.clone(),
         Kind::Bin => main_srcs
             .iter()
             .zip(&main_objs)
@@ -345,8 +409,10 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object(f)).collect();
         if kind == Kind::Lib {
             inputs.push(archive.clone());
+        } else if kind == Kind::Shared {
+            inputs.extend(main_objs.iter().cloned());
         }
-        let out = cx.mode_dir.join(format!("{pname}{EXE}"));
+        let out = cx.mode_dir.join(format!("{pname}{exe}"));
         cx.link(&out, inputs);
         targets.push(Target { name: pname, output: out, is_test: false, is_bench: false, is_bin: true });
     }
@@ -364,7 +430,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
             }
             let mut inputs: Vec<PathBuf> = files.iter().map(|f| cx.object_as(f, true)).collect();
             inputs.extend(shared.iter().cloned());
-            let out = cx.mode_dir.join(folder).join(format!("{tname}{EXE}"));
+            let out = cx.mode_dir.join(folder).join(format!("{tname}{exe}"));
             cx.link_as(&out, inputs, true);
             targets.push(Target { name: tname, output: out, is_test, is_bench: !is_test, is_bin: true });
         }
@@ -423,6 +489,37 @@ pub fn split_flags(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shared_library_is_compiled_position_independent_and_linked_with_shared() {
+        let root = tree("shared", &["src/a.c"]);
+        let p = plan(&manifest(Lang::C, Kind::Shared), &root, &opts(Profile::Debug, false)).unwrap();
+        let compile = p.steps.iter().find(|s| s.kind == StepKind::Compile).unwrap();
+        let link = p.steps.iter().find(|s| s.kind == StepKind::Link).unwrap();
+        assert!(compile.argv.contains(&"-fPIC".to_string()) || cfg!(windows));
+        assert!(link.argv.contains(&"-shared".to_string()));
+        assert_eq!(count(&p, StepKind::Archive), 0);
+        assert!(!p.targets[0].is_bin);
+        assert_eq!(p.targets[0].output.file_name().unwrap().to_string_lossy(), super::shared_name("demo", None));
+    }
+
+    #[test]
+    fn shared_libraries_are_named_for_the_system_they_are_built_for() {
+        assert_eq!(super::shared_name("m", Some("x86_64-linux-gnu")), "libm.so");
+        assert_eq!(super::shared_name("m", Some("aarch64-macos")), "libm.dylib");
+        assert_eq!(super::shared_name("m", Some("x86_64-windows-gnu")), "m.dll");
+    }
+
+    #[test]
+    fn cross_builds_name_the_target_and_use_its_program_suffix() {
+        assert_eq!(super::cross_command("\"/c/zig\" cc", "x86_64-linux-gnu"), "\"/c/zig\" cc -target x86_64-linux-gnu");
+        let cmd = super::cross_command("\"/a b/zig\" c++", "aarch64-macos");
+        let (program, args) = crate::platform::command_parts(&cmd);
+        assert_eq!((program, args), ("/a b/zig", vec!["c++", "-target", "aarch64-macos"]));
+        assert_eq!(super::exe_suffix(Some("x86_64-windows-gnu")), ".exe");
+        assert_eq!(super::exe_suffix(Some("aarch64-macos")), "");
+        assert_eq!(super::exe_suffix(None), std::env::consts::EXE_SUFFIX);
+    }
+
     use super::*;
     use crate::manifest::Manifest;
 

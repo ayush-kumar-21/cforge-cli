@@ -108,6 +108,12 @@ pub fn ensure_compiler_selected() {
             return;
         }
     }
+    // Cross-compiling uses the managed zig whatever the project pins.
+    if crate::flags::get().target.is_some() {
+        let zig = crate::zig::DEFAULT_VERSION;
+        crate::zig::install(zig, crate::zig::Scope::Shared, None).unwrap_or_else(|e| fail(&e));
+        return;
+    }
     // Even for a pinned project: a fresh clone can name a compiler on a
     // machine that has none. Cheap when one is already present.
     platform::ensure_compiler();

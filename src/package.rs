@@ -47,10 +47,12 @@ pub fn shipped(root: &Path, m: &Manifest, mode: Profile, plan: &Plan) -> Result<
         let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         files.push((root.join(&t.output), format!("bin/{file}"), true));
     }
-    if m.project.kind == Kind::Lib {
+    if matches!(m.project.kind, Kind::Lib | Kind::Shared) {
         for t in plan.targets.iter().filter(|t| !t.is_bin && !t.is_test) {
             let file = t.output.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-            files.push((root.join(&t.output), format!("lib/{file}"), false));
+            // Windows looks for a DLL next to the programs that use it.
+            let folder = if file.ends_with(".dll") { "bin" } else { "lib" };
+            files.push((root.join(&t.output), format!("{folder}/{file}"), file.ends_with(".dll")));
         }
     }
     if m.project.kind != Kind::Bin {
@@ -131,7 +133,11 @@ fn zip(s: &Shipped) -> Result<Vec<u8>, String> {
 /// Writes the archive to `dest` (and `<dest>.sha256`), returning its SHA-256.
 /// Same inputs give the same bytes.
 pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, String> {
-    let bytes = if as_zip { zip(s)? } else { tar_gz(s)? };
+    write_bytes(if as_zip { zip(s)? } else { tar_gz(s)? }, dest)
+}
+
+/// Writes `bytes` to `dest` and `<dest>.sha256`, returning the SHA-256.
+pub fn write_bytes(bytes: Vec<u8>, dest: &Path) -> Result<String, String> {
     let hash = crate::sha256::hex(&bytes);
     let dir = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -142,14 +148,41 @@ pub fn write_archive(s: &Shipped, dest: &Path, as_zip: bool) -> Result<String, S
     Ok(hash)
 }
 
-/// `cforge package`: build (release unless `--profile` says otherwise) and archive.
-pub fn cmd() -> Result<(), String> {
-    package_project().map(|_| ())
+/// What `cforge package` writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// `.tar.gz` (`.zip` on Windows).
+    Archive,
+    Deb,
+    Rpm,
+    /// A Windows Installer package.
+    Msi,
+}
+
+/// `cforge package [--format archive|deb|rpm]`: build (release unless
+/// `--profile` says otherwise) and package.
+pub fn cmd(args: &[String]) -> Result<(), String> {
+    let format = match args {
+        [] => Format::Archive,
+        [f, v] if f == "--format" => match v.as_str() {
+            "archive" | "tar" | "zip" => Format::Archive,
+            "deb" => Format::Deb,
+            "rpm" => Format::Rpm,
+            "msi" => Format::Msi,
+            other => return Err(format!("unknown --format {other:?} (expected archive|deb|rpm|msi)")),
+        },
+        _ => return Err("usage: cforge package [--format archive|deb|rpm|msi]".into()),
+    };
+    package_as(format).map(|_| ())
 }
 
 /// Builds and archives the project in the current folder; the archive's path,
 /// or `None` under `--dry-run`, which only lists what would go in.
 pub fn package_project() -> Result<Option<PathBuf>, String> {
+    package_as(Format::Archive)
+}
+
+fn package_as(format: Format) -> Result<Option<PathBuf>, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let m = crate::manifest::load(&root)?;
     let f = crate::flags::get();
@@ -168,15 +201,68 @@ pub fn package_project() -> Result<Option<PathBuf>, String> {
         }
         return Ok(None);
     }
+    let host = crate::platform::os();
+    if matches!(format, Format::Deb | Format::Rpm) && host != crate::platform::Os::Linux {
+        return Err("a .deb or .rpm holds Linux programs: run `cforge package` on Linux (a container works)".into());
+    }
+    if format == Format::Msi && host != crate::platform::Os::Windows {
+        return Err("an .msi holds Windows programs: run `cforge package --format msi` on Windows".into());
+    }
     crate::toolchain::ensure_compiler_selected();
     let (plan, _) = crate::engine::exec::build(&root, &opts, None)?;
     let s = shipped(&root, &m, mode, &plan)?;
+    if format != Format::Archive {
+        return system_package(&root, &m, &s, format).map(Some);
+    }
     let as_zip = crate::platform::os() == crate::platform::Os::Windows;
     let name = format!("{}.{}", archive_name(&m), if as_zip { "zip" } else { "tar.gz" });
     let dest = root.join(&m.paths.build).join("package").join(name);
     let hash = write_archive(&s, &dest, as_zip)?;
     crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
     Ok(Some(dest))
+}
+
+/// A `.deb` or `.rpm` in `build/package/`, next to its `.sha256`.
+fn system_package(root: &Path, m: &Manifest, s: &Shipped, format: Format) -> Result<PathBuf, String> {
+    use crate::sysinstall as si;
+    let p = &m.project;
+    let meta = si::Meta {
+        name: p.name.clone(),
+        version: p.version.clone(),
+        description: p.description.clone().unwrap_or_else(|| format!("{} {}", p.name, p.version)),
+        maintainer: p.maintainer.clone().unwrap_or_else(|| "Unknown <unknown@example.invalid>".into()),
+        license: p.license.clone().unwrap_or_else(|| "Unspecified".into()),
+    };
+    if format == Format::Msi {
+        let mut files = Vec::new();
+        for (disk, rel, _) in &s.files {
+            let data = read(disk)?;
+            // Programs, libraries and headers keep their folders; LICENSE and README go to doc\.
+            let path = if ["bin/", "lib/", "include/"].iter().any(|p| rel.starts_with(p)) {
+                rel.clone()
+            } else {
+                format!("doc/{rel}")
+            };
+            files.push((path, data));
+        }
+        let bytes = crate::msi::msi(&files, &meta)?;
+        let dest =
+            root.join(&m.paths.build).join("package").join(format!("{}-{}.msi", clean(&p.name), clean(&p.version)));
+        let hash = write_bytes(bytes, &dest)?;
+        crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
+        return Ok(dest);
+    }
+    let files = si::entries(s)?;
+    let (bytes, file) = if format == Format::Deb {
+        let name = si::deb_name(&p.name)?;
+        (si::deb(&files, &meta)?, format!("{name}_{}_{}.deb", clean(&p.version), si::arch(true)?))
+    } else {
+        (si::rpm(&files, &meta)?, format!("{}-{}-1.{}.rpm", clean(&p.name), clean(&p.version), si::arch(false)?))
+    };
+    let dest = root.join(&m.paths.build).join("package").join(file);
+    let hash = write_bytes(bytes, &dest)?;
+    crate::platform::status(&format!("Packaged {} (sha256 {hash})", dest.display()));
+    Ok(dest)
 }
 
 #[cfg(test)]
@@ -213,6 +299,7 @@ mod tests {
                 vec![t("demo", "build/release/demo", true, false), t("t", "build/release/tests/t", true, true)]
             }
             Kind::Lib => vec![t("demo", "build/release/libdemo.a", false, false)],
+            Kind::Shared => vec![t("demo", "build/release/libdemo.so", false, false)],
             Kind::HeaderOnly => vec![],
         };
         (root, m, Plan { steps: vec![], targets })
@@ -220,6 +307,17 @@ mod tests {
 
     fn rels(s: &Shipped) -> Vec<&str> {
         s.files.iter().map(|f| f.1.as_str()).collect()
+    }
+
+    #[test]
+    fn a_shared_library_ships_in_lib_and_a_dll_ships_next_to_programs() {
+        let (root, m, plan) = project("shared", Kind::Shared);
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert_eq!(rels(&s), ["LICENSE", "README.md", "include/demo/d.h", "lib/libdemo.so"]);
+        let mut plan = plan;
+        plan.targets[0].output = PathBuf::from("build/release/demo.dll");
+        let s = shipped(&root, &m, Profile::Release, &plan).unwrap();
+        assert!(s.files.iter().any(|f| f.1 == "bin/demo.dll"), "{:?}", rels(&s));
     }
 
     #[test]

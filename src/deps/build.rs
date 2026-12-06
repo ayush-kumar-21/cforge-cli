@@ -307,13 +307,18 @@ impl Walk<'_> {
             std::env::var(if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" }).unwrap_or_default();
         let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
         let inputs = format!(
-            "{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}",
+            crate::flags::get().target,
             p.extras.sources,
             p.extras.own_includes,
             p.extras.deps.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
         );
         let key = build_key(&fetched.locked.hash, &ident, self.mode, &m.project.standard, &cflags, &inputs);
         m.paths.build = format!("build-{key}");
+        // cforge links libraries statically: a library that ships as shared is used as a static one.
+        if m.project.kind == Kind::Shared {
+            m.project.kind = Kind::Lib;
+        }
         if m.project.kind == Kind::Bin {
             return Err(format!("dependency {:?} is a program (kind = \"bin\"), not a library", d.name));
         }
@@ -402,7 +407,8 @@ pub fn build_program(
     let cflags = std::env::var(var).unwrap_or_default();
     let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
     let inputs = format!(
-        "program|{:?}",
+        "program|{:?}|{:?}",
+        crate::flags::get().target,
         built.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
     );
     let key = build_key(archive_hash, &ident, Profile::Release, &m.project.standard, &cflags, &inputs);

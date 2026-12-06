@@ -40,6 +40,9 @@ fn release_asset_name() -> Option<&'static str> {
     }
 }
 
+/// The pre-release the `rolling` workflow keeps pointed at the newest main.
+const ROLLING_TAG: &str = "latest";
+
 fn asset_url(tag: &str, asset: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{asset}")
 }
@@ -55,7 +58,8 @@ fn asset_url(tag: &str, asset: &str) -> String {
 /// limit, so it's only paid while there's no stable release to redirect
 /// to — once cforge ships one, this reverts to the cheap path on its own.
 fn resolve_release_tag() -> Option<String> {
-    redirect_tag().or_else(api_latest_tag)
+    // The rolling build is only ever installed on request (`--latest`), never as "the newest release".
+    redirect_tag().filter(|t| t != ROLLING_TAG).or_else(api_latest_tag)
 }
 
 fn redirect_tag() -> Option<String> {
@@ -115,11 +119,12 @@ fn api_latest_tag() -> Option<String> {
 /// body, a rate-limit message, an empty release list) naturally yields
 /// `None` here without any special-casing.
 fn parse_first_tag_name(body: &str) -> Option<String> {
-    let after_key = body.split_once("\"tag_name\"")?.1;
-    let after_colon = after_key.split_once(':')?.1.trim_start();
-    let quoted = after_colon.strip_prefix('"')?;
-    let (tag, _) = quoted.split_once('"')?;
-    Some(tag.to_string())
+    // The rolling pre-release is skipped: it is not a numbered release.
+    body.split("\"tag_name\"").skip(1).find_map(|rest| {
+        let quoted = rest.split_once(':')?.1.trim_start().strip_prefix('"')?;
+        let (tag, _) = quoted.split_once('"')?;
+        (tag != ROLLING_TAG).then(|| tag.to_string())
+    })
 }
 
 /// Fetches the `<asset>.sha256` published alongside each release binary by
@@ -210,11 +215,13 @@ fn download_asset(tag: &str, asset: &str, dest: &std::path::Path) -> bool {
 /// Primary update path: download the matching binary from the latest
 /// GitHub release, same idea as `uv self update`. Returns false (rather
 /// than exiting) so the caller can fall back to a local source rebuild.
-fn try_update_from_release() -> bool {
+fn try_update_from_release(rolling: bool) -> bool {
     let Some(asset) = release_asset_name() else {
         return false;
     };
-    let Some(tag) = resolve_release_tag() else {
+    // `--latest`: the rolling pre-release rebuilt from main on every merge.
+    let tag = if rolling { Some(ROLLING_TAG.to_string()) } else { resolve_release_tag() };
+    let Some(tag) = tag else {
         eprintln!(
             "Warning: could not determine which release to install (GitHub may be rate-limiting \
              this IP); trying a local source rebuild instead."
@@ -320,12 +327,21 @@ fn dry_run_notice(action: &str) -> bool {
     }
 }
 
-pub fn update_self() {
+pub fn update_self(args: &[String]) {
+    let rolling = args.iter().any(|a| a == "--latest");
+    if let Some(bad) = args.iter().find(|a| *a != "--latest") {
+        eprintln!("Error: unknown option '{bad}' for self-update (the only one is --latest)");
+        std::process::exit(2);
+    }
     if dry_run_notice(&format!("replace {} with the latest release", installed_path().display())) {
         return;
     }
-    if try_update_from_release() {
+    if try_update_from_release(rolling) {
         return;
+    }
+    if rolling {
+        eprintln!("Error: could not install the rolling build from main; nothing was changed.");
+        std::process::exit(1);
     }
     update_from_source();
 }
@@ -416,6 +432,13 @@ mod tests {
     /// colon, `tag_name` not the first key in the object. Captured live
     /// from the real endpoint, not guessed, since a hand-rolled parser is
     /// only as good as the fixture it's checked against.
+    #[test]
+    fn the_rolling_build_is_never_picked_as_the_newest_release() {
+        let body = r#"[{"tag_name":"latest","prerelease":true},{"tag_name":"v0.3.0"},{"tag_name":"v0.2.0"}]"#;
+        assert_eq!(parse_first_tag_name(body).as_deref(), Some("v0.3.0"));
+        assert_eq!(parse_first_tag_name(r#"[{"tag_name":"latest"}]"#), None);
+    }
+
     #[test]
     fn extracts_tag_name_from_a_real_response() {
         let body = r#"[{"url":"https://api.github.com/repos/o/r/releases/1","tag_name":"v0.1.0","draft":false,"prerelease":true}]"#;

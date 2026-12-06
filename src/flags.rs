@@ -43,6 +43,18 @@ pub struct Flags {
     pub locked: bool,
     /// `--frozen`: like `--locked`, and never use the network.
     pub frozen: bool,
+    /// `--target <triple>`: build for another system with the managed zig
+    /// (`x86_64-linux-gnu`, `aarch64-macos`, `x86_64-windows-gnu`, ...).
+    pub target: Option<String>,
+}
+
+/// A target is a zig triple: plain words joined by `-`, `_` and `.`, so it can
+/// never be an option, a path or a second argument.
+pub fn valid_target(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 64
+        && t.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 impl Flags {
@@ -86,6 +98,15 @@ pub fn extract(args: &[String]) -> (Flags, Vec<String>) {
                 match args.get(i) {
                     Some(v) if !v.starts_with('-') => f.std = Some(v.clone()),
                     _ => crate::usage_error("--std needs a value, e.g. --std c++20"),
+                }
+            }
+            "--target" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if valid_target(v) => f.target = Some(v.clone()),
+                    _ => crate::usage_error(
+                        "--target needs a triple such as x86_64-linux-gnu, aarch64-macos or x86_64-windows-gnu",
+                    ),
                 }
             }
             "--jobs" => {
@@ -170,6 +191,17 @@ mod tests {
         assert_eq!(f.std.as_deref(), Some("c11"));
         assert_eq!(rest, s(&["new", "app"]));
         assert_eq!(extract(&s(&["build"])).0.std, None);
+    }
+
+    #[test]
+    fn target_parses_anywhere_and_only_accepts_plain_triples() {
+        let (f, rest) = extract(&s(&["build", "--target", "aarch64-macos"]));
+        assert_eq!(f.target.as_deref(), Some("aarch64-macos"));
+        assert_eq!(rest, s(&["build"]));
+        assert!(valid_target("x86_64-windows-gnu") && valid_target("x86_64-linux-gnu.2.28"));
+        for bad in ["", "-x", "a b", "a/b", "../x", "a;b", "a\"b\"", &"a".repeat(65)] {
+            assert!(!valid_target(bad), "{bad}");
+        }
     }
 
     #[test]

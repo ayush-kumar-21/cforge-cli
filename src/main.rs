@@ -11,12 +11,14 @@ mod install;
 mod lockfile;
 mod manifest;
 mod migrate;
+mod msi;
 mod package;
 mod platform;
 mod project;
 mod publish;
 mod selfmgmt;
 mod sha256;
+mod sysinstall;
 mod templates;
 mod toolchain;
 mod version;
@@ -94,7 +96,7 @@ pub fn usage() -> ! {
     row("doc", "", "Write HTML documentation to build/doc with Doxygen (must be installed)");
     println!();
     println!("TOOL MANAGEMENT");
-    row("self-update", "", "Rebuild/reinstall cforge from its source or latest release");
+    row("self-update", "[--latest]", "Reinstall cforge from the latest release (--latest: the newest build of main)");
     row("self-uninstall", "", "Remove cforge and its PATH entry");
     println!();
     println!("GLOBAL OPTIONS");
@@ -106,6 +108,11 @@ pub fn usage() -> ! {
     row("--profile <name>", "", "debug | release | relwithdebinfo");
     row("--std <value>", "", "Language standard for this run (or for 'new'/'init')");
     row("--jobs <n>", "", "Parallel build jobs");
+    row(
+        "--target <triple>",
+        "",
+        "build only: cross-compile with the managed zig, e.g. x86_64-linux-gnu, aarch64-macos",
+    );
     row("--no-color", "", "Disable ANSI color (also respects NO_COLOR)");
     row("--dry-run", "", "Print actions without executing them");
     row("--locked", "", "Fail if cforge.lock is out of date; never write it");
@@ -162,6 +169,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
              \x20\x20--lang <lang>      c or cpp (default: cpp)\n\
              \x20\x20--compiler zig[@v] pin the project to the managed compiler (see toolchain install)\n\
              \x20\x20--scope <scope>    shared (default) or isolated, with --compiler\n\
+             \x20\x20--lib-type <t>    static (default) or shared, with --template library\n\
              \x20\x20--std <value>      Language standard, e.g. c17 or c++20 (default: c17 / c++17)\n\
              \x20\x20--git            Also run 'git init' and write a .gitignore (skipped inside a repo)\n\
              \x20\x20--template <name>  A real starter program. One of:\n\
@@ -182,7 +190,10 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
             "Usage: cforge build [target...]\n\n\
              Compiles what changed, in parallel, and links. Programs, libraries and the\n\
              programs under tests/ are all built; naming targets checks that they exist.\n\
-             Output goes to build/<mode>/ (debug by default; --release for optimized).",
+             Output goes to build/<mode>/ (debug by default; --release for optimized).\n\n\
+             --target <triple> builds for another system with the managed zig (fetched if needed), e.g.\n\
+             x86_64-linux-gnu, aarch64-linux-gnu, x86_64-windows-gnu, aarch64-macos. Output goes to\n\
+             build/<triple>/<mode>/. Such programs cannot run here, so run/test/install refuse --target.",
         ),
         ("run", _) => Some(
             "Usage: cforge run <target> [-- <args>...]\n\n\
@@ -275,10 +286,14 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ),
         ("uninstall", _) => Some("Usage: cforge uninstall <name> [--prefix <dir>]\n\nRemoves the files 'install' put there, except ones you changed since."),
         ("package", _) => Some(
-            "Usage: cforge package [--profile <name>]\n\n\
+            "Usage: cforge package [--format archive|deb|rpm|msi] [--profile <name>]\n\n\
              Builds (release unless told otherwise) and writes build/package/<name>-<version>-<os>-<arch>.tar.gz\n\
              (.zip on Windows) and a .sha256 file: programs in bin/, the library in lib/, public headers in\n\
-             include/, plus LICENSE and README. The same inputs give the same bytes.",
+             include/, plus LICENSE and README. The same inputs give the same bytes.\n\n\
+             --format deb|rpm (on Linux) writes build/package/<name>_<version>_<arch>.deb or\n\
+             <name>-<version>-1.<arch>.rpm instead, installing under /usr. Set description, maintainer and\n\
+             license under [project] in cforge.toml; no dpkg or rpmbuild is needed. --format msi (on Windows)\n\
+             writes build/package/<name>-<version>.msi, installing per machine under Program Files\\<name>.",
         ),
         ("generate", _) => Some("Usage: cforge generate <name> [--lang <lang>]\n\nCreates an empty src/<name>.c or src/<name>.cpp."),
         ("fmt", _) => Some("Usage: cforge fmt [--check] [path...]\n\nRuns clang-format -i over the given paths (default: src, include, tests). With --check nothing is changed and the exit code is 1 if any file would change."),
@@ -411,7 +426,14 @@ fn new_command(args: &[String]) {
     // terminal (a script, CI, --quiet, --dry-run) or on cancel.
     let lang = lang.or_else(|| templates::prompt_language().map(|l| project::parse_lang(&l))).unwrap_or(Lang::Cpp);
     let template = template.or_else(templates::prompt_template);
-    let kind = template.as_deref().map_or(Kind::Bin, templates::kind_for);
+    let mut kind = template.as_deref().map_or(Kind::Bin, templates::kind_for);
+    match (lib_type.as_deref(), kind) {
+        (Some("shared"), Kind::Lib) => kind = Kind::Shared,
+        (Some(_), k) if k != Kind::Lib => {
+            usage_error("--lib-type only applies to --template library");
+        }
+        _ => {}
+    }
     project::new_project(name, Some(lang), kind, flags::get().std.as_deref());
     if let Some(t) = template {
         templates::scaffold(&t, &project::current_project_name(), lang);
@@ -463,6 +485,9 @@ fn main() {
 
     let cmd = rest[0].as_str();
     let args = &rest[1..];
+    if parsed_flags.target.is_some() && cmd != "build" {
+        usage_error("--target works with `cforge build` only: a program built for another system cannot be run, tested or installed here");
+    }
 
     match cmd {
         "new" => new_command(args),
@@ -493,7 +518,7 @@ fn main() {
         "bench" => build::bench_cmd(args.first().map(|s| s.as_str())),
         "clean" => build::clean_cmd(args.iter().any(|a| a == "--all")),
         "package" => {
-            if let Err(e) = package::cmd() {
+            if let Err(e) = package::cmd(args) {
                 die(&e);
             }
         }
@@ -580,7 +605,7 @@ fn main() {
                 die(&e);
             }
         }
-        "self-update" => selfmgmt::update_self(),
+        "self-update" => selfmgmt::update_self(args),
         "self-uninstall" => selfmgmt::uninstall_self(),
         other => usage_error(&format!("unknown command '{other}' (see --help)")),
     }

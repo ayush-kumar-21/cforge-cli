@@ -129,3 +129,69 @@ fn an_unlisted_version_is_refused_without_a_hash_and_scope_needs_a_compiler() {
     let out = run(&base, &cache, &["new", "q", "--scope", "isolated"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
+
+#[test]
+fn self_update_takes_only_latest_and_dry_run_changes_nothing() {
+    let base = scratch("selfupdate");
+    let cache = base.join("cache");
+    let bad = run(&base, &cache, &["self-update", "--nightly"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
+    let dry = run(&base, &cache, &["self-update", "--latest", "--dry-run"]);
+    ok(&dry, "self-update --latest --dry-run");
+}
+
+#[test]
+fn target_is_refused_by_commands_that_would_run_the_result() {
+    let base = scratch("targetrefuse");
+    let cache = base.join("cache");
+    for cmd in ["run", "test", "install"] {
+        let out = run(&base, &cache, &[cmd, "--target", "x86_64-linux-gnu"]);
+        assert_eq!(out.status.code(), Some(2), "{cmd}: {}", text(&out));
+        assert!(text(&out).contains("--target works with `cforge build` only"), "{}", text(&out));
+    }
+    let out = run(&base, &cache, &["build", "--target", "../evil"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    let out = run(&base, &cache, &["build", "--target", "x86_64-linux-gnu", "--frozen"]);
+    assert!(!out.status.success() && !cache.join("toolchains").exists());
+}
+
+#[test]
+#[ignore = "downloads zig from ziglang.org"]
+fn one_machine_builds_for_linux_windows_and_macos() {
+    let base = scratch("cross");
+    let cache = base.join("cache");
+    ok(&run(&base, &cache, &["new", "app", "--lang", "c", "--template", "console-app"]), "new");
+    let app = base.join("app");
+    let magic = |t: &str, name: &str| -> Vec<u8> {
+        let p = app.join("build").join(t).join("debug").join(name);
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))[..4].to_vec()
+    };
+    for (target, name, want) in [
+        ("x86_64-linux-gnu", "app", b"\x7fELF".to_vec()),
+        ("aarch64-linux-gnu", "app", b"\x7fELF".to_vec()),
+        ("x86_64-windows-gnu", "app.exe", b"MZ".to_vec()),
+        ("aarch64-macos", "app", vec![0xcf, 0xfa, 0xed, 0xfe]),
+    ] {
+        ok(&run(&app, &cache, &["build", "--target", target]), target);
+        let got = magic(target, name);
+        assert!(got.starts_with(&want), "{target}: {got:?}");
+    }
+    // The native build is untouched and a second cross build does nothing.
+    let again = run(&app, &cache, &["build", "--target", "x86_64-linux-gnu"]);
+    assert!(text(&again).contains("0 step(s) run"), "{}", text(&again));
+    assert!(!app.join("build/debug").exists(), "a cross build must not write the native folder");
+
+    // Shared libraries get each system's own name and format.
+    ok(&run(&base, &cache, &["new", "sl", "--lang", "c", "--template", "library", "--lib-type", "shared"]), "new sl");
+    let sl = base.join("sl");
+    for (target, file, want) in [
+        ("x86_64-linux-gnu", "libsl.so", b"\x7fELF".to_vec()),
+        ("x86_64-windows-gnu", "sl.dll", b"MZ".to_vec()),
+        ("aarch64-macos", "libsl.dylib", vec![0xcf, 0xfa, 0xed, 0xfe]),
+    ] {
+        ok(&run(&sl, &cache, &["build", "--target", target]), target);
+        let p = sl.join("build").join(target).join("debug").join(file);
+        let got = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        assert!(got.starts_with(&want), "{target}: {:?}", &got[..4]);
+    }
+}

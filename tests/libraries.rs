@@ -221,6 +221,25 @@ fn c_project_uses_a_tarball_library_with_a_build_table() {
 
 #[test]
 #[ignore = "builds a real project with a compiler"]
+fn a_library_that_ships_as_shared_is_used_as_a_static_one() {
+    let w = world("sharedasdep");
+    let manifest = "[project]\nname = \"sh\"\nlanguage = \"c\"\nkind = \"shared\"\n";
+    let (url, sha) = w.publish(
+        "sh",
+        &[("cforge.toml", manifest), ("src/sh.c", "int sh(void) { return 9; }\n"), ("include/sh.h", "int sh(void);\n")],
+    );
+    let dir = w.project(
+        "app",
+        "c",
+        "#include <stdio.h>\n#include <sh.h>\nint main(void) { printf(\"sh=%d\\n\", sh()); return 0; }\n",
+    );
+    add_url(&w, &dir, "sh", &url, &sha);
+    let out = ok(&w.cforge(&dir, &["run", "app"]), "run");
+    assert!(out.contains("sh=9"), "{out}");
+}
+
+#[test]
+#[ignore = "builds a real project with a compiler"]
 fn cpp_project_uses_a_header_only_library() {
     let w = world("headeronly");
     let (url, sha) = w.publish("tiny", &[("include/tiny.hpp", "inline int tiny() { return 7; }\n")]);

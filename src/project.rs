@@ -191,6 +191,7 @@ pub fn info() {
         match p.kind {
             Kind::Bin => "bin",
             Kind::Lib => "lib",
+            Kind::Shared => "shared",
             Kind::HeaderOnly => "header-only",
         }
     );

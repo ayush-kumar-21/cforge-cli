@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### System packages
+- `cforge package --format deb|rpm` (on Linux) writes a `.deb` or `.rpm` byte for byte, with no new dependency and no dpkg or rpmbuild: programs in `/usr/bin`, libraries in `/usr/lib`, headers in `/usr/include`, docs in `/usr/share/doc/<name>`. New optional `[project]` fields `description`, `maintainer` and `license`. Reproducible output; CI checks the files with the real `dpkg-deb` and `rpm`.
+- `cforge package --format msi` (on Windows) writes a Windows Installer package the same way (compound file, database tables and an embedded cabinet, all in Rust): installs per machine under Program Files, removable with `msiexec /x`. CI installs, runs and uninstalls it on a Windows runner.
+
+### Shared libraries
+- `kind = "shared"` (or `cforge new --template library --lib-type shared`) builds `.so`, `.dylib` or `.dll` for the system it is built for (also with `--target`): position-independent code, a `@rpath` install name on macOS, shipped in `lib/` (DLLs in `bin/`) by `package` and `install`. A library that is shared is still linked statically when another project depends on it.
+
+### Cross-compiling
+- `cforge build --target <triple>` builds for another system with the managed zig (`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-windows-gnu`, `aarch64-macos`, ...): one machine produces ELF, PE and Mach-O programs. Output is kept apart in `build/<triple>/<mode>/`; dependencies are built for the target too; `run`/`test`/`install` refuse `--target`. A test builds all four targets and checks each file's format.
+
+### Rolling build of main
+- Every commit that lands on `main` is tested, built for macOS (arm64, x86_64), Linux and Windows, and published (with checksums) as the rolling `latest` pre-release. `cforge self-update --latest` installs it, verified against its checksum; plain `self-update` still installs the newest numbered release. No version is bumped and `release.yml` is not triggered.
+
 ### A compiler cforge manages
 - `cforge toolchain use zig [--scope shared|isolated|global]` builds a project with zig, downloaded by cforge itself: no `sudo`, no package manager, nothing needed on the machine. `shared` keeps one copy in cforge's cache for all projects, `isolated` a private copy per project (also in the cache, so a checkout can never ship its own compiler), `global` is the system compiler as before. The download is checked against a SHA-256 built into cforge and comes only from ziglang.org. New `[toolchain] managed` and `scope` settings; `cforge toolchain install|use|remove|list`, `info` and `doctor` know about it.
 - A machine with no compiler gets the managed zig instead of a `sudo` package install (the package manager is only the fallback). `cforge new <name> --compiler zig[@v] [--scope ...]` starts a project on it. A version not in cforge's built-in list installs with `--sha256 <hash>` from ziglang.org's index; a weekly workflow (`scripts/update-zig-table.py`) opens a pull request with new releases and refuses to change an existing hash. A leftover half-unpacked folder from a killed install is cleaned up on the next one.
