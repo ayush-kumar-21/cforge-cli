@@ -305,18 +305,18 @@ pub fn encode_name(name: &str, table: bool) -> String {
             _ => None,
         }
     }
+    // Two letters make one character in 0x3800..0x4800; a lone letter is 0x4800 + it; 0x4840 marks a table.
     let mut out: Vec<u16> = if table { vec![0x4840] } else { Vec::new() };
     let mut it = name.chars().peekable();
     while let Some(c) = it.next() {
         match six(c) {
-            Some(a) => {
-                let mut v = 0x4800 + a;
-                if let Some(b) = it.peek().and_then(|n| six(*n)) {
-                    v += b << 6;
+            Some(a) => match it.peek().and_then(|n| six(*n)) {
+                Some(b) => {
+                    out.push((0x3800 + a + (b << 6)) as u16);
                     it.next();
                 }
-                out.push(v as u16);
-            }
+                None => out.push((0x4800 + a) as u16),
+            },
             None => out.push(c as u16),
         }
     }
@@ -852,8 +852,8 @@ mod tests {
 
     #[test]
     fn names_are_packed_six_bits_to_a_letter() {
-        // "ab": a=36, b=37 -> 0x4800 + 36 + (37 << 6); a table name starts with 0x4840.
-        assert_eq!(encode_name("ab", false), char::from_u32(0x4800 + 36 + (37 << 6)).unwrap().to_string());
+        // "ab": a=36, b=37 -> 0x3800 + 36 + (37 << 6); a table name starts with 0x4840.
+        assert_eq!(encode_name("ab", false), char::from_u32(0x3800 + 36 + (37 << 6)).unwrap().to_string());
         assert_eq!(encode_name("a", false), char::from_u32(0x4800 + 36).unwrap().to_string());
         assert_eq!(encode_name("a", true).chars().next(), char::from_u32(0x4840));
         assert_eq!(encode_name("\u{5}Sum", false).chars().next(), Some('\u{5}'));
