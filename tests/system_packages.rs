@@ -143,12 +143,24 @@ fn a_real_project_becomes_an_msi_that_installs_runs_and_uninstalls() {
 
     // msiexec rejects a path that mixes / and \ (error 1619): spell it with backslashes only.
     let win = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', "\\"));
-    let msiexec = |flag: &str, log: &str| {
+    let msiexec_of = |msi: &Path, flag: &str, log: &str| {
         let log = win(&base.join(log));
         let status =
-            Command::new("msiexec").arg(flag).arg(win(&msi)).args(["/qn", "/l*v"]).arg(&log).status().expect("msiexec");
+            Command::new("msiexec").arg(flag).arg(win(msi)).args(["/qn", "/l*v"]).arg(&log).status().expect("msiexec");
         let text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         (status.code(), text)
+    };
+    let msiexec = |flag: &str, log: &str| msiexec_of(&msi, flag, log);
+    let powershell = |script: &str| {
+        let o = Command::new("powershell").args(["-NoProfile", "-Command", script]).output().expect("powershell");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let machine_path = || powershell("[Environment]::GetEnvironmentVariable('Path','Machine')");
+    let installed = || {
+        powershell(
+            "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' \
+             | Where-Object { $_.DisplayName -eq 'hello' } | ForEach-Object { $_.DisplayVersion }) -join ','",
+        )
     };
     let program = std::path::Path::new(&std::env::var("ProgramFiles").unwrap_or("C:\\Program Files".into()))
         .join("hello")
@@ -175,7 +187,27 @@ fn a_real_project_becomes_an_msi_that_installs_runs_and_uninstalls() {
     assert!(program.is_file(), "{program:?} was not installed:\n{log}");
     let ran = Command::new(&program).output().expect("the installed program must start");
     println!("installed hello.exe exited with {:?}", ran.status.code());
-    let (code, log) = msiexec("/x", "uninstall.log");
+    let bin = program.parent().unwrap().to_string_lossy().to_string();
+    let lower = |s: String| s.to_lowercase();
+    assert!(lower(machine_path()).contains(&lower(bin.clone())), "{bin} is not on the machine PATH:\n{log}");
+    assert_eq!(installed(), "0.1.0");
+
+    // A newer package replaces the installed one; an older one is refused.
+    let toml =
+        std::fs::read_to_string(p.join("cforge.toml")).unwrap().replace("version = \"0.1.0\"", "version = \"0.2.0\"");
+    std::fs::write(p.join("cforge.toml"), toml).unwrap();
+    assert!(run(&p, &["package", "--format", "msi"]).status.success());
+    let newer = p.join("build/package/hello-0.2.0.msi");
+    let (code, log) = msiexec_of(&newer, "/i", "upgrade.log");
+    assert!(matches!(code, Some(0) | Some(3010)), "upgrade failed with {code:?}:\n{log}");
+    assert_eq!(installed(), "0.2.0", "the old version must be gone:\n{log}");
+    let (code, _) = msiexec("/i", "downgrade.log");
+    assert!(!matches!(code, Some(0) | Some(3010)), "installing an older version over a newer one must fail");
+    assert_eq!(installed(), "0.2.0");
+
+    let (code, log) = msiexec_of(&newer, "/x", "uninstall.log");
     assert!(matches!(code, Some(0) | Some(3010)), "uninstall failed with {code:?}:\n{log}");
     assert!(!program.exists(), "{program:?} is still there after uninstall");
+    assert!(!lower(machine_path()).contains(&lower(bin)), "the PATH entry is still there after uninstall");
+    assert_eq!(installed(), "");
 }

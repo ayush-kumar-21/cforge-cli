@@ -195,3 +195,29 @@ fn one_machine_builds_for_linux_windows_and_macos() {
         assert!(got.starts_with(&want), "{target}: {:?}", &got[..4]);
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "downloads zig from ziglang.org"]
+fn a_machine_with_no_compiler_fetches_the_managed_one_and_builds() {
+    // PATH holds an empty folder: no gcc, clang or cc anywhere.
+    let base = scratch("nocompiler");
+    let cache = base.join("cache");
+    let empty = base.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    ok(&run(&base, &cache, &["new", "bare", "--lang", "c", "--template", "console-app"]), "new");
+    let p = base.join("bare");
+    let out = Command::new(env!("CARGO_BIN_EXE_cforge"))
+        .args(["build"])
+        .current_dir(&p)
+        .env("CFORGE_CACHE", &cache)
+        .env("PATH", &empty)
+        .env_remove("CC")
+        .env_remove("CXX")
+        .stdin(Stdio::null())
+        .output()
+        .expect("failed to launch");
+    ok(&out, "build with no compiler on PATH");
+    assert!(text(&out).contains("installing the managed compiler"), "{}", text(&out));
+    assert!(p.join("build/debug/bare").is_file());
+}
