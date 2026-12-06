@@ -141,10 +141,12 @@ fn a_real_project_becomes_an_msi_that_installs_runs_and_uninstalls() {
     assert!(run(&p, &["package", "--format", "msi"]).status.success());
     assert_eq!(first, std::fs::read(&msi).unwrap(), "an .msi must be reproducible");
 
+    // msiexec rejects a path that mixes / and \ (error 1619): spell it with backslashes only.
+    let win = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', "\\"));
     let msiexec = |flag: &str, log: &str| {
-        let log = base.join(log);
+        let log = win(&base.join(log));
         let status =
-            Command::new("msiexec").arg(flag).arg(&msi).args(["/qn", "/l*v"]).arg(&log).status().expect("msiexec");
+            Command::new("msiexec").arg(flag).arg(win(&msi)).args(["/qn", "/l*v"]).arg(&log).status().expect("msiexec");
         let text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         (status.code(), text)
     };
