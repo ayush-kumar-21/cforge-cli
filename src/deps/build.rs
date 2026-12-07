@@ -120,6 +120,11 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
         });
     }
     let spec = d.build.clone().unwrap_or_default();
+    let requires: Vec<Dependency> = spec
+        .requires
+        .iter()
+        .map(|(n, req)| Dependency { name: n.clone(), source: Source::Index { req: req.clone() }, build: None })
+        .collect();
     let mut files: Vec<PathBuf> = Vec::new();
     for g in &spec.sources {
         let hit: Vec<PathBuf> = expand(dir, g)
@@ -168,10 +173,11 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
         return Ok(Prepared {
             manifest: m,
             extras: Extras { library_only: true, ..Extras::default() },
-            own_deps: Vec::new(),
+            own_deps: requires,
             include_dirs,
         });
     }
+    let defines: Vec<String> = spec.defines.iter().chain(&spec.public_defines).cloned().collect();
     let langs: Vec<Lang> = files.iter().filter_map(|f| plan::source_lang(f)).collect();
     let lang = langs[0];
     if langs.iter().any(|l| *l != lang) {
@@ -182,8 +188,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     m.paths.src = ".".into();
     let own_includes: Vec<PathBuf> = spec.include.iter().map(PathBuf::from).collect();
     let extras =
-        Extras { sources: Some(files), own_includes, library_only: true, defines: spec.defines, ..Extras::default() };
-    Ok(Prepared { manifest: m, extras, own_deps: Vec::new(), include_dirs })
+        Extras { sources: Some(files), own_includes, library_only: true, defines, ..Extras::default() };
+    Ok(Prepared { manifest: m, extras, own_deps: requires, include_dirs })
 }
 
 /// A short name for one build of one dependency: same source, compiler, mode,
@@ -355,7 +361,12 @@ impl Walk<'_> {
             archives,
             libs,
             lib_dirs: Vec::new(),
-            system_flags: Vec::new(),
+            // What the library's headers need to agree with how it was built.
+            system_flags: d
+                .build
+                .iter()
+                .flat_map(|b| b.public_defines.iter().map(|x| format!("-D{x}")))
+                .collect(),
             dev: false,
         })
     }
@@ -541,6 +552,20 @@ mod tests {
         assert_eq!(p.manifest.project.language, Lang::C);
         assert_eq!(p.include_dirs, vec![dir.join(".")]);
         assert_eq!(p.extras.own_includes, vec![PathBuf::from(".")]);
+    }
+
+    #[test]
+    fn a_recipe_that_requires_index_libraries_builds_against_them_and_defines_reach_the_library() {
+        let dir = tree("req", &[("src/l.c", "int l;\n"), ("src/l.h", "\n")]);
+        let mut d = dep("lg", spec(&["src/*.c"], &["src"]));
+        let b = d.build.as_mut().unwrap();
+        b.requires = vec![("fmt".into(), "^11".into())];
+        b.public_defines = vec!["LG_EXTERNAL".into()];
+        let p = prepare(&d, &dir).unwrap();
+        assert_eq!(p.own_deps.len(), 1);
+        assert_eq!(p.own_deps[0].name, "fmt");
+        assert_eq!(p.own_deps[0].source, Source::Index { req: "^11".into() });
+        assert_eq!(p.extras.defines, ["LG_EXTERNAL"], "the library is built with its public defines too");
     }
 
     #[test]

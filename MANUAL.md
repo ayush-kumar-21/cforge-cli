@@ -171,6 +171,9 @@ library needs a build table:
 sources = ["src/*.c"]   # globs: literal folders and `*` inside a name
 include = ["include"]   # default: its include/ folder, if any
 std = "c11"             # default: the project's default for its language
+defines = ["HAVE_X"]    # -D flags for building the library
+public_defines = ["X_STATIC"]    # same, and also for every project that uses it
+requires = { fmt = "^11" }       # index libraries it is built against (and shared with the project)
 ```
 
 With no sources and a headers folder it is header-only; sources in the top folder, `src/`, `source/` or `lib/` without a build table are an error. One language per

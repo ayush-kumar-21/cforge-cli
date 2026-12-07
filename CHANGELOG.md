@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Library index
+- A `[build]` recipe (index entry or a `[dependencies.x.build]` table) can now say `requires = { fmt = "^11" }`, index libraries it is built against: they are fetched, built and linked like any dependency of a library, and share one copy with the rest of the project. And `public_defines = ["NAME"]`, like `defines` but also passed to every project that uses the library. Together they let spdlog use the index's fmt instead of its bundled copy, which linked twice (21 duplicate symbols) in any project that also used fmt.
+
+### Library index
 - `cforge add fmt` finds a library by name in the index (the [cforge-index](https://github.com/ayush-kumar-21/cforge-index) repository of `<name>.toml` files; `CFORGE_INDEX` points elsewhere: an https `.tar.gz` or a folder) and records `fmt = { version = "^12.2.1" }`. Version requirements: `^1.2`, `~1.2`, `>=1,<2`, `=1.2.3`, `*`; `cforge add fmt@^11`, or `fmt = "^11"` by hand. The lock pins the exact tag and hash, so builds stay the same until `cforge update` moves it within the range; a locked build needs neither the index nor the network.
 - `cforge search [text]` lists index libraries (an exact name also lists its versions); `cforge outdated` also reports index libraries and whether the requirement allows the new version.
 - The index carries the build recipe for libraries that have no `cforge.toml` (fmt, zlib, cJSON, ...), so they work without pasting a `[dependencies.x.build]` table. A table in your manifest still wins. New `defines = ["NAME", "NAME=value"]` in that table adds `-D` flags (zlib needs one).
