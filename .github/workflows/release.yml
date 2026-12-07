@@ -129,32 +129,47 @@ jobs:
             ${{ matrix.asset }}.sha256
           if-no-files-found: error
 
+  # Built apart from `publish` on purpose: cargo-cyclonedx is third-party code,
+  # and it must not run in the job that holds the write token.
+  sbom:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # CycloneDX list of every crate that went into the binaries, from
+      # Cargo.lock, so customers can feed it to their own scanners.
+      - run: |
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --format json --override-filename cforge-sbom
+          mv cforge-sbom.json cforge-sbom.cdx.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cforge-sbom
+          path: cforge-sbom.cdx.json
+          if-no-files-found: error
+
   # Publishing happens exactly once, here. When each matrix job called
   # action-gh-release itself, two of them raced: both saw no existing
   # release for the tag and both created one, leaving an empty draft
   # alongside the real release every time.
   publish:
-    needs: build
+    needs: [build, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
-
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-
-      # CycloneDX list of every crate that went into the binaries, from
-      # Cargo.lock, so customers can feed it to their own scanners.
-      - name: SBOM
-        run: |
-          cargo install cargo-cyclonedx --locked
-          cargo cyclonedx --format json --override-filename cforge-sbom
-          mv cforge-sbom.json dist/cforge-sbom.cdx.json
 
       # One file to check everything with: sha256sum -c SHA256SUMS
       # (the per-asset .sha256 files stay: the updater and installers use them).
