@@ -41,13 +41,11 @@ fn project(label: &str) -> PathBuf {
 }
 
 #[test]
-fn a_bare_add_is_a_usage_error_showing_the_three_forms() {
+fn a_bare_add_is_a_usage_error_showing_the_forms() {
     let d = project("bare");
-    for args in [
-        &["add", "z"][..],
-        &["add", "z", "--url", "https://x.org/a.tgz"],
-        &["add", "z", "--git", "https://github.com/o/z"],
-    ] {
+    for args in
+        [&["add"][..], &["add", "z", "--url", "https://x.org/a.tgz"], &["add", "z", "--git", "https://github.com/o/z"]]
+    {
         let out = run(&d, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         let e = text(&out.stderr);
@@ -135,11 +133,11 @@ fn locked_and_frozen_forbid_commands_that_change_dependencies() {
 }
 
 #[test]
-fn list_search_and_deps_point_to_tree_and_add() {
+fn list_and_deps_point_to_tree_and_search() {
     let d = project("gone");
-    for cmd in ["list", "search", "deps"] {
+    for cmd in ["list", "deps"] {
         let e = text(&run(&d, &[cmd]).stderr);
-        assert!(e.contains("cforge tree") && e.contains("cforge add"), "{cmd}: {e}");
+        assert!(e.contains("cforge tree") && e.contains("cforge search"), "{cmd}: {e}");
     }
 }
 

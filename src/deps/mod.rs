@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub mod archive;
 pub mod build;
 pub mod fetch;
+pub mod index;
 pub mod system;
 #[cfg(test)]
 pub mod testserver;
@@ -24,6 +25,8 @@ pub struct Cache {
     /// The root manifest was downloaded, not written by the person at the
     /// keyboard, so its dependencies are not "direct" either.
     pub untrusted_root: bool,
+    /// Where the library index is fetched from; tests only (see `CFORGE_INDEX`).
+    pub index: Option<String>,
 }
 
 /// What a build may do about `cforge.lock`.
@@ -78,7 +81,14 @@ static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 
 impl Cache {
     pub fn standard() -> Cache {
-        Cache { root: cache_root(), github_base: None, offline: false, trust_all_hosts: false, untrusted_root: false }
+        Cache {
+            root: cache_root(),
+            github_base: None,
+            offline: false,
+            trust_all_hosts: false,
+            untrusted_root: false,
+            index: None,
+        }
     }
     #[cfg(test)]
     pub fn at(root: &Path) -> Cache {
@@ -88,6 +98,7 @@ impl Cache {
             offline: false,
             trust_all_hosts: cfg!(test),
             untrusted_root: false,
+            index: None,
         }
     }
 
@@ -190,11 +201,14 @@ pub fn resolve_one(
         lock.upsert(locked.clone());
         return Ok(Fetched { dir: PathBuf::new(), locked, previous: None });
     }
+    if let Source::Index { .. } = d.source {
+        return Err(format!("dependency {:?}: a library from the index must be resolved first", d.name));
+    }
     cache.ensure_dirs()?;
     let (source, resolved) = match &d.source {
         Source::Git { url, tag, rev } => (url.clone(), tag.clone().or_else(|| rev.clone()).unwrap_or_default()),
         Source::Url { url, .. } => (url.clone(), url.clone()),
-        Source::System => unreachable!(),
+        Source::System | Source::Index { .. } => unreachable!(),
     };
     // The hash this archive must have, and where that expectation came from.
     let from_lock =
@@ -238,8 +252,12 @@ pub fn lock(cache: &Cache, m: &Manifest, root: &Path, update: Option<&[String]>)
     for d in &all {
         let named = update.is_some_and(|u| u.is_empty() || u.contains(&d.name));
         if named || !lock.covers(std::slice::from_ref(d)) {
-            let f = resolve_one(cache, d, &mut lock, named, true)?;
-            match &f.previous {
+            let c = index::concretize(cache, d, &lock, named)?;
+            let was = lock.get(&d.name).map(|l| l.resolved.clone());
+            let f = resolve_one(cache, &c, &mut lock, named, true)?;
+            // Only the same tag with other content is suspicious; a new version is expected to differ.
+            let same_tag = was.as_deref() == Some(f.locked.resolved.as_str());
+            match f.previous.as_ref().filter(|_| same_tag) {
                 Some(old) => eprintln!(
                     "warning: {} {} now has different content than before (sha256 {} -> {}); check that this is expected",
                     d.name, f.locked.resolved, old, f.locked.hash

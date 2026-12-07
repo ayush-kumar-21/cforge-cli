@@ -61,6 +61,7 @@ impl Lock {
                 Source::System => l.source == "system" && l.resolved == "system" && l.hash == "system",
                 _ if !sha => false,
                 Source::Url { url, sha256 } => l.source == *url && l.hash == *sha256,
+                Source::Index { req } => crate::deps::index::satisfies(req, &l.resolved),
                 Source::Git { url, tag, rev } => l.source == *url && Some(&l.resolved) == tag.as_ref().or(rev.as_ref()),
             }
         })

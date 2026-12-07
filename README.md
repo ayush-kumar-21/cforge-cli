@@ -174,7 +174,7 @@ Libraries, packaging and code tools:
 
 | Command | What it does |
 |---|---|
-| `cforge add` / `remove` / `lock` / `sync` / `update` / `tree` | Manage libraries (see [Libraries](#libraries)) |
+| `cforge add` / `remove` / `lock` / `sync` / `update` / `tree` / `search` | Manage libraries (see [Libraries](#libraries)) |
 | `cforge outdated` | Tag-pinned git libraries that have a newer release |
 | `cforge package` / `install` / `uninstall` | Archive, install and remove (see [Package and install](#package-and-install)) |
 | `cforge publish [--tag t] [--public]` | Package and upload to a GitHub release (a draft unless `--public`; needs `gh`) |
@@ -380,7 +380,17 @@ Add `--verbose` (or `-vv` to echo every command) to see what is happening.
 
 A library is a source archive. cforge downloads it, checks it against a SHA-256
 that it records in `cforge.lock`, builds it with its own engine as a static
-library, and links it. There is no package manager and no central index.
+library, and links it. Libraries are found by name in the **index** (a folder
+of small files in the [cforge-index](https://github.com/ayush-kumar-21/cforge-index) repository), or named by hand.
+
+```sh
+cforge search json                       # find libraries; an exact name lists its versions
+cforge add fmt                           # newest version, written as fmt = "^12.2.1"
+cforge add zlib@^1.3                     # a range: ^1.2  ~1.2  >=1,<2  =1.2.3  *
+cforge update fmt                        # newest version the range allows; the lock pins the exact tag
+```
+
+By hand, when a library is not in the index:
 
 ```sh
 cforge add json --git https://github.com/nlohmann/json --tag v3.11.3   # a GitHub tag
@@ -410,6 +420,8 @@ also forbids the network (for CI).
   sources = ["src/*.c"]      # `*` inside a name; no `**`
   include = ["include"]
   ```
+  `defines = ["NAME", "NAME=value"]` adds `-D` flags. The index carries these
+  tables for the libraries it lists, so `cforge add fmt` needs none of this.
   A library with only headers needs none of this; one that ships sources but no
   `cforge.toml` (like fmt) is refused until you add the table.
 - **What this does not do (yet).** Libraries are compiled on your machine the
