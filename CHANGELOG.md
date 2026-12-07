@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Archives
+- A library archive that contains symbolic or hard links (zstd's test folder has one) is now extracted without them instead of being refused whole. The links are never created, so nothing can point out of the folder.
+
 ### Library index
 - `cforge add fmt` finds a library by name in the index (the [cforge-index](https://github.com/ayush-kumar-21/cforge-index) repository of `<name>.toml` files; `CFORGE_INDEX` points elsewhere: an https `.tar.gz` or a folder) and records `fmt = { version = "^12.2.1" }`. Version requirements: `^1.2`, `~1.2`, `>=1,<2`, `=1.2.3`, `*`; `cforge add fmt@^11`, or `fmt = "^11"` by hand. The lock pins the exact tag and hash, so builds stay the same until `cforge update` moves it within the range; a locked build needs neither the index nor the network.
 - `cforge search [text]` lists index libraries (an exact name also lists its versions); `cforge outdated` also reports index libraries and whether the requirement allows the new version.
