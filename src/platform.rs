@@ -1,5 +1,5 @@
 use crate::manifest::Lang;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -295,7 +295,16 @@ fn compiler_present() -> bool {
 
 /// Whether the machine has a compiler of its own (not cforge's managed one).
 fn system_compiler_exists() -> bool {
-    ["gcc", "clang"].iter().any(|c| command_exists(c)) || (os() != Os::Windows && command_exists("cc"))
+    let clt = os() != Os::Macos || run_capture("xcode-select", &["-p"]).is_some();
+    let usable = |c: &str| command_path(c).is_some_and(|p| !is_xcode_stub(&p, clt));
+    ["gcc", "clang"].iter().any(|c| usable(c)) || (os() != Os::Windows && usable("cc"))
+}
+
+/// macOS ships `/usr/bin/clang` (and gcc, cc) as stubs that only open the
+/// Command Line Tools installer when the tools are missing. They are not a
+/// compiler, so they must not stop cforge from fetching the managed one.
+fn is_xcode_stub(path: &Path, clt_present: bool) -> bool {
+    !clt_present && path.starts_with("/usr/bin")
 }
 
 /// Probes whether `compiler -std=<flag> -x <lang> -E -` accepts an empty
@@ -568,6 +577,14 @@ pub fn in_scratch_dir<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    #[test]
+    fn the_macos_clang_stub_is_no_compiler_until_the_command_line_tools_exist() {
+        let stub = Path::new("/usr/bin/clang");
+        assert!(is_xcode_stub(stub, false));
+        assert!(!is_xcode_stub(stub, true));
+        assert!(!is_xcode_stub(Path::new("/opt/homebrew/bin/clang"), false));
+    }
 
     #[test]
     fn a_quoted_program_is_one_word_however_many_spaces_its_path_has() {
