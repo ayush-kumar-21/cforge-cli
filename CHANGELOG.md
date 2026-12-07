@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Archives
+- A library archive that contains symbolic or hard links (zstd's test folder has one) is now extracted without them instead of being refused whole. The links are never created, so nothing can point out of the folder.
+
 ### Library index
 - A `[build]` recipe (index entry or a `[dependencies.x.build]` table) can now say `requires = { fmt = "^11" }`, index libraries it is built against: they are fetched, built and linked like any dependency of a library, and share one copy with the rest of the project. And `public_defines = ["NAME"]`, like `defines` but also passed to every project that uses the library. `link = ["m"]` and `link_windows = ["ws2_32"]` name system libraries to link (everywhere / Windows only). Together `requires` and `public_defines` let spdlog use the index's fmt instead of its bundled copy, which linked twice (21 duplicate symbols) in any project that also used fmt.
 

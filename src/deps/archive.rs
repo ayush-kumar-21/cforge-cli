@@ -221,8 +221,10 @@ fn extract_into(source: Source, dest: &Path, limits: &Limits) -> Result<(), Stri
             return Err(format!("the archive has more than {} entries", limits.max_entries));
         }
         match kind {
-            Kind::Skip => return Ok(()),
-            Kind::Other => return Err(format!("entry {name:?} is a link or special file; refusing to extract it")),
+            // Links and special files are never created (so nothing can point
+            // out of the folder), but they do not fail the archive either:
+            // real repositories carry symlinks in test folders (zstd does).
+            Kind::Skip | Kind::Other => return Ok(()),
             _ => {}
         }
         let comps = clean(name)?;
@@ -241,7 +243,7 @@ fn extract_into(source: Source, dest: &Path, limits: &Limits) -> Result<(), Stri
     // Pass 2: write, counting the bytes that really come out.
     let mut written = 0u64;
     walk(source, limits, &mut |name, kind, exec, reader| {
-        if kind == Kind::Skip {
+        if matches!(kind, Kind::Skip | Kind::Other) {
             return Ok(());
         }
         let comps = clean(name)?;
@@ -428,9 +430,16 @@ mod tests {
     }
 
     #[test]
-    fn refuses_symlink_and_hard_link_entries() {
-        refused("sym", &tar_gz(&[E::File("lib/a.c", b"x"), E::Symlink("lib/link", "/etc/passwd")]));
-        refused("hard", &tar_gz(&[E::File("lib/a.c", b"x"), E::Hardlink("lib/hard", "/etc/passwd")]));
+    fn skips_symlink_and_hard_link_entries_without_creating_them() {
+        for (label, link) in
+            [("sym", E::Symlink("lib/link", "/etc/passwd")), ("hard", E::Hardlink("lib/hard", "/etc/passwd"))]
+        {
+            let dest = temp(label).join("out");
+            extract(&tar_gz(&[E::File("lib/a.c", b"x"), link]), &dest).unwrap();
+            assert_eq!(std::fs::read(dest.join("a.c")).unwrap(), b"x", "{label}: regular files still extract");
+            assert!(!dest.join("link").exists() && !dest.join("hard").exists(), "{label}: no link may be created");
+            assert!(std::fs::symlink_metadata(dest.join("link")).is_err(), "{label}: not even a dangling link");
+        }
     }
 
     #[test]
