@@ -157,6 +157,14 @@ pub struct BuildSpec {
     pub include: Vec<String>,
     /// Preprocessor definitions the library is compiled with: `NAME` or `NAME=value`.
     pub defines: Vec<String>,
+    /// Like `defines`, and also given to every project that uses the library
+    /// (what its headers need to agree with how it was built).
+    pub public_defines: Vec<String>,
+    /// Index libraries this one is built against, as (name, version requirement).
+    pub requires: Vec<(String, String)>,
+    /// System libraries to link (`-l<name>`), everywhere / on Windows only.
+    pub link: Vec<String>,
+    pub link_windows: Vec<String>,
     pub std: Option<String>,
 }
 
@@ -249,10 +257,7 @@ pub fn validate_names(m: &Manifest) -> Result<(), String> {
         return Err(format!("project version {v:?} may only contain letters, digits, '.', '+', '_' and '-'"));
     }
     for lib in m.link.libs.iter().chain(&m.link.windows) {
-        let ok = !lib.is_empty()
-            && !lib.starts_with('-')
-            && lib.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'));
-        if !ok {
+        if !link_name_ok(lib) {
             return Err(format!("link library {lib:?} may only contain letters, digits, '_', '+', '.' and '-'"));
         }
     }
@@ -405,6 +410,28 @@ fn strings(v: Option<&toml::Value>, what: &str) -> Result<Vec<String>, String> {
     arr.iter().map(|x| x.as_str().map(String::from).ok_or(format!("{what} must be a list of strings"))).collect()
 }
 
+fn link_name_ok(lib: &str) -> bool {
+    !lib.is_empty()
+        && !lib.starts_with('-')
+        && lib.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
+}
+
+/// `requires = { fmt = "^11" }`: names of index libraries and their version requirements.
+fn requires(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let t = v.as_table().ok_or("build.requires must be a table of name = \"version requirement\"")?;
+    let mut out = Vec::new();
+    for (name, req) in t {
+        if !valid_name(name) {
+            return Err(format!("build.requires name {name:?} may only contain letters, digits, '_', '-' and '.'"));
+        }
+        let req = req.as_str().ok_or(format!("build.requires.{name} must be a version requirement string"))?;
+        crate::deps::index::Req::parse(req).map_err(|e| format!("build.requires.{name}: {e}"))?;
+        out.push((name.clone(), req.to_string()));
+    }
+    Ok(out)
+}
+
 pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
     let bad = |msg: &str| format!("dependency {name:?}: {msg}");
     if !valid_name(name) {
@@ -485,9 +512,18 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 sources: strings(bt.get("sources"), "build.sources").map_err(|e| bad(&e))?,
                 include: strings(bt.get("include"), "build.include").map_err(|e| bad(&e))?,
                 defines: strings(bt.get("defines"), "build.defines").map_err(|e| bad(&e))?,
+                public_defines: strings(bt.get("public_defines"), "build.public_defines").map_err(|e| bad(&e))?,
+                requires: requires(bt.get("requires")).map_err(|e| bad(&e))?,
+                link: strings(bt.get("link"), "build.link").map_err(|e| bad(&e))?,
+                link_windows: strings(bt.get("link_windows"), "build.link_windows").map_err(|e| bad(&e))?,
                 std: bt.get("std").and_then(|x| x.as_str()).map(String::from),
             };
-            if let Some(d) = spec.defines.iter().find(|d| !define_ok(d)) {
+            if let Some(l) = spec.link.iter().chain(&spec.link_windows).find(|l| !link_name_ok(l)) {
+                return Err(bad(&format!(
+                    "build link library {l:?} may only contain letters, digits, '_', '+', '.' and '-'"
+                )));
+            }
+            if let Some(d) = spec.defines.iter().chain(&spec.public_defines).find(|d| !define_ok(d)) {
                 return Err(bad(&format!(
                     "build define {d:?} must look like NAME or NAME=value (letters, digits, _ . + -)"
                 )));
@@ -539,6 +575,19 @@ fn to_value(d: &Dependency) -> toml::Value {
         }
         if !b.defines.is_empty() {
             bt.insert("defines".into(), list(&b.defines));
+        }
+        if !b.public_defines.is_empty() {
+            bt.insert("public_defines".into(), list(&b.public_defines));
+        }
+        if !b.link.is_empty() {
+            bt.insert("link".into(), list(&b.link));
+        }
+        if !b.link_windows.is_empty() {
+            bt.insert("link_windows".into(), list(&b.link_windows));
+        }
+        if !b.requires.is_empty() {
+            let r = b.requires.iter().map(|(n, v)| (n.clone(), toml::Value::String(v.clone())));
+            bt.insert("requires".into(), toml::Value::Table(r.collect()));
         }
         if let Some(s) = &b.std {
             bt.insert("std".into(), s.clone().into());
@@ -952,6 +1001,33 @@ mod tests {
             )
             .unwrap();
             assert!(load(&d).unwrap_err().contains("name"), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn requires_and_public_defines_are_read_written_and_checked() {
+        let t: toml::Table = toml::from_str(
+            "log = { version = \"1\", build = { sources = [\"*.c\"], public_defines = [\"LOG_X\", \"LOG_V=2\"], link = [\"m\"], link_windows = [\"ws2_32\"], requires = { fmt = \">=10, <13\" } } }",
+        )
+        .unwrap();
+        let d = parse_table(&t).unwrap();
+        let b = d[0].build.as_ref().unwrap();
+        assert_eq!(b.public_defines, ["LOG_X", "LOG_V=2"]);
+        assert_eq!((&b.link[..], &b.link_windows[..]), (&["m".to_string()][..], &["ws2_32".to_string()][..]));
+        assert_eq!(b.requires, [("fmt".to_string(), ">=10, <13".to_string())]);
+        assert_eq!(&parse_dependency("log", &to_value(&d[0])).unwrap(), &d[0], "it survives a round trip");
+        for (bad, why) in [
+            ("requires = { fmt = 11 }", "requires"),
+            ("requires = { \"a/b\" = \"1\" }", "requires"),
+            ("requires = { fmt = \"^x\" }", "requires"),
+            ("requires = [\"fmt\"]", "requires"),
+            ("public_defines = [\"-DX\"]", "define"),
+            ("link = [\"-lm\"]", "link"),
+            ("link_windows = [\"a b\"]", "link"),
+        ] {
+            let t: toml::Table = toml::from_str(&format!("a = {{ version = \"1\", build = {{ {bad} }} }}")).unwrap();
+            let e = parse_table(&t).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
         }
     }
 
