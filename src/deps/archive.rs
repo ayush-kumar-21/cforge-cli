@@ -431,10 +431,9 @@ mod tests {
 
     #[test]
     fn skips_symlink_and_hard_link_entries_without_creating_them() {
-        for (label, link) in [
-            ("sym", E::Symlink("lib/link", "/etc/passwd")),
-            ("hard", E::Hardlink("lib/hard", "/etc/passwd")),
-        ] {
+        for (label, link) in
+            [("sym", E::Symlink("lib/link", "/etc/passwd")), ("hard", E::Hardlink("lib/hard", "/etc/passwd"))]
+        {
             let dest = temp(label).join("out");
             extract(&tar_gz(&[E::File("lib/a.c", b"x"), link]), &dest).unwrap();
             assert_eq!(std::fs::read(dest.join("a.c")).unwrap(), b"x", "{label}: regular files still extract");
