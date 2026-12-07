@@ -181,7 +181,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     manifest::validate_standard(lang, &m.project.standard).map_err(|e| format!("dependency {name:?}: {e}"))?;
     m.paths.src = ".".into();
     let own_includes: Vec<PathBuf> = spec.include.iter().map(PathBuf::from).collect();
-    let extras = Extras { sources: Some(files), own_includes, library_only: true, ..Extras::default() };
+    let extras =
+        Extras { sources: Some(files), own_includes, library_only: true, defines: spec.defines, ..Extras::default() };
     Ok(Prepared { manifest: m, extras, own_deps: Vec::new(), include_dirs })
 }
 
@@ -230,6 +231,7 @@ fn describe(s: &Source) -> String {
     match s {
         Source::Git { url, tag, rev } => format!("{url} @ {}", tag.as_deref().or(rev.as_deref()).unwrap_or("")),
         Source::Url { url, .. } => crate::deps::fetch::display_url(url),
+        Source::Index { req } => format!("the index @ {req}"),
         Source::System => "a system library".to_string(),
     }
 }
@@ -245,7 +247,14 @@ impl Walk<'_> {
             return Err(format!("dependency cycle: {}", loop_.join(" -> ")));
         }
         if let Some(prev) = self.sources.get(&d.name) {
-            if *prev != d.source {
+            // Two libraries asking the index for the same name agree when the version already chosen suits both.
+            let agrees = match (prev, &d.source, self.lock.get(&d.name)) {
+                (Source::Index { .. }, Source::Index { req }, Some(l)) => {
+                    crate::deps::index::satisfies(req, &l.resolved)
+                }
+                _ => false,
+            };
+            if *prev != d.source && !agrees {
                 return Err(format!(
                     "dependency {:?} is required from two different sources: {} and {}",
                     d.name,
@@ -286,6 +295,7 @@ impl Walk<'_> {
     }
 
     fn build_one(&mut self, d: &Dependency) -> Result<Built, String> {
+        let d = &crate::deps::index::concretize(self.cache, d, self.lock, false)?;
         if d.source == Source::System {
             resolve_one(self.cache, d, self.lock, false, self.direct())?; // records it in the lock
             return crate::deps::system::find(&d.name, &crate::deps::system::SearchPaths::standard());
@@ -307,10 +317,11 @@ impl Walk<'_> {
             std::env::var(if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" }).unwrap_or_default();
         let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
         let inputs = format!(
-            "{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}",
             crate::flags::get().target,
             p.extras.sources,
             p.extras.own_includes,
+            p.extras.defines,
             p.extras.deps.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
         );
         let key = build_key(&fetched.locked.hash, &ident, self.mode, &m.project.standard, &cflags, &inputs);
@@ -500,7 +511,7 @@ mod tests {
         Some(BuildSpec {
             sources: sources.iter().map(|s| s.to_string()).collect(),
             include: include.iter().map(|s| s.to_string()).collect(),
-            std: None,
+            ..Default::default()
         })
     }
 
@@ -605,7 +616,7 @@ mod tests {
         }
         let fx = fixture("pin");
         let d = fx.publish("zl", &[("zl.c", "int zl(void){return 1;}\n")]);
-        let d = Dependency { build: Some(BuildSpec { sources: vec!["*.c".into()], include: vec![], std: None }), ..d };
+        let d = Dependency { build: Some(BuildSpec { sources: vec!["*.c".into()], ..Default::default() }), ..d };
         let mut m = fx.project(&[d]);
         m.toolchain.c = Some("no-such-compiler-xyz".into());
         let e = build_all(&fx.cache, &m, Profile::Debug, false, &mut Lock::empty()).map(|_| ()).unwrap_err();

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Library index
+- `cforge add fmt` finds a library by name in the index (the [cforge-index](https://github.com/ayush-kumar-21/cforge-index) repository of `<name>.toml` files; `CFORGE_INDEX` points elsewhere: an https `.tar.gz` or a folder) and records `fmt = { version = "^12.2.1" }`. Version requirements: `^1.2`, `~1.2`, `>=1,<2`, `=1.2.3`, `*`; `cforge add fmt@^11`, or `fmt = "^11"` by hand. The lock pins the exact tag and hash, so builds stay the same until `cforge update` moves it within the range; a locked build needs neither the index nor the network.
+- `cforge search [text]` lists index libraries (an exact name also lists its versions); `cforge outdated` also reports index libraries and whether the requirement allows the new version.
+- The index carries the build recipe for libraries that have no `cforge.toml` (fmt, zlib, cJSON, ...), so they work without pasting a `[dependencies.x.build]` table. A table in your manifest still wins. New `defines = ["NAME", "NAME=value"]` in that table adds `-D` flags (zlib needs one).
+- Two libraries asking the index for the same name agree when the version already chosen satisfies both; otherwise the error names both. There is no backtracking: pin the library in your own manifest to settle it.
+- Moving a library to a new version no longer warns that "content changed"; only the same tag with different content does.
+- The index keeps itself current: a weekly workflow in that repository adds new upstream releases to every entry and opens a pull request; its CI builds them before merge. Existing rows are never changed. On your machine the index is refreshed from its repository once a day (and by `cforge update`); offline, the cached copy is used.
+- Not done: prebuilt binaries (libraries still compile on first use, then are cached).
+
 ### System packages
 - `cforge package --format deb|rpm` (on Linux) writes a `.deb` or `.rpm` byte for byte, with no new dependency and no dpkg or rpmbuild: programs in `/usr/bin`, libraries in `/usr/lib`, headers in `/usr/include`, docs in `/usr/share/doc/<name>`. New optional `[project]` fields `description`, `maintainer` and `license`. Reproducible output; CI checks the files with the real `dpkg-deb` and `rpm`.
 - `cforge package --format msi` (on Windows) writes a Windows Installer package the same way (compound file, database tables and an embedded cabinet, all in Rust): installs per machine under Program Files, removable with `msiexec /x`. CI installs, runs and uninstalls it on a Windows runner.

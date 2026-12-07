@@ -23,6 +23,7 @@ pub fn archive_url(source: &Source) -> Result<String, String> {
                 _ => Err("a git dependency needs a tag or a rev".into()),
             }
         }
+        Source::Index { .. } => Err("a library from the index has to be resolved to a version first".into()),
         Source::System => Err("a system library has nothing to download".into()),
     }
 }

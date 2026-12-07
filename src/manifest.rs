@@ -135,8 +135,19 @@ const FILE: &str = "cforge.toml";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    Git { url: String, tag: Option<String>, rev: Option<String> },
-    Url { url: String, sha256: String },
+    Git {
+        url: String,
+        tag: Option<String>,
+        rev: Option<String>,
+    },
+    Url {
+        url: String,
+        sha256: String,
+    },
+    /// A library found by name in the index, at any version matching `req`.
+    Index {
+        req: String,
+    },
     System,
 }
 
@@ -144,6 +155,8 @@ pub enum Source {
 pub struct BuildSpec {
     pub sources: Vec<String>,
     pub include: Vec<String>,
+    /// Preprocessor definitions the library is compiled with: `NAME` or `NAME=value`.
+    pub defines: Vec<String>,
     pub std: Option<String>,
 }
 
@@ -377,18 +390,38 @@ fn glob_ok(g: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
+/// `NAME` or `NAME=value`, nothing the compiler could read as another option or a shell word.
+fn define_ok(d: &str) -> bool {
+    let (name, value) = d.split_once('=').unwrap_or((d, ""));
+    let mut c = name.chars();
+    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+        && value.chars().all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '.' | '+' | '-'))
+}
+
 fn strings(v: Option<&toml::Value>, what: &str) -> Result<Vec<String>, String> {
     let Some(v) = v else { return Ok(Vec::new()) };
     let arr = v.as_array().ok_or(format!("{what} must be a list of strings"))?;
     arr.iter().map(|x| x.as_str().map(String::from).ok_or(format!("{what} must be a list of strings"))).collect()
 }
 
-fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
+pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
     let bad = |msg: &str| format!("dependency {name:?}: {msg}");
     if !valid_name(name) {
         return Err(format!("dependency name {name:?} may only contain letters, digits, '_', '-' and '.'"));
     }
-    let t = v.as_table().ok_or_else(|| bad("must be a table such as { git = ..., tag = ... }"))?;
+    // `fmt = "^11"` is short for `fmt = { version = "^11" }`.
+    let short;
+    let v = match v.as_str() {
+        Some(req) => {
+            short = toml::Value::Table(toml::Table::from_iter([("version".to_string(), req.into())]));
+            &short
+        }
+        None => v,
+    };
+    let t = v
+        .as_table()
+        .ok_or_else(|| bad("must be a table such as { git = ..., tag = ... } or a version such as \"^1.2\""))?;
     let get =
         |k: &str| t.get(k).map(|x| x.as_str().map(String::from).ok_or_else(|| bad(&format!("{k} must be a string"))));
     let (git, url, sha, tag, rev) = (
@@ -403,9 +436,10 @@ fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
         .map(|x| x.as_bool().ok_or_else(|| bad("system must be true or false")))
         .transpose()?
         .unwrap_or(false);
-    let kinds = [git.is_some(), url.is_some(), system].iter().filter(|b| **b).count();
+    let version = get("version").transpose()?;
+    let kinds = [git.is_some(), url.is_some(), system, version.is_some()].iter().filter(|b| **b).count();
     if kinds != 1 {
-        return Err(bad("needs exactly one of git, url or system = true"));
+        return Err(bad("needs exactly one of version, git, url or system = true"));
     }
     let source = if let Some(g) = git {
         let (scheme, host) = url_parts(&g).map_err(|e| bad(&format!("git url {e}")))?;
@@ -437,6 +471,9 @@ fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
             return Err(bad("sha256 must be 64 hex characters"));
         }
         Source::Url { url: u, sha256: h.to_ascii_lowercase() }
+    } else if let Some(req) = version {
+        crate::deps::index::Req::parse(&req).map_err(|e| bad(&e))?;
+        Source::Index { req }
     } else {
         Source::System
     };
@@ -447,8 +484,14 @@ fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency, String> {
             let spec = BuildSpec {
                 sources: strings(bt.get("sources"), "build.sources").map_err(|e| bad(&e))?,
                 include: strings(bt.get("include"), "build.include").map_err(|e| bad(&e))?,
+                defines: strings(bt.get("defines"), "build.defines").map_err(|e| bad(&e))?,
                 std: bt.get("std").and_then(|x| x.as_str()).map(String::from),
             };
+            if let Some(d) = spec.defines.iter().find(|d| !define_ok(d)) {
+                return Err(bad(&format!(
+                    "build define {d:?} must look like NAME or NAME=value (letters, digits, _ . + -)"
+                )));
+            }
             if let Some(g) = spec.sources.iter().chain(&spec.include).find(|g| !glob_ok(g)) {
                 return Err(bad(&format!("build path {g:?} must stay inside the library's folder")));
             }
@@ -478,6 +521,9 @@ fn to_value(d: &Dependency) -> toml::Value {
             t.insert("url".into(), url.clone().into());
             t.insert("sha256".into(), sha256.clone().into());
         }
+        Source::Index { req } => {
+            t.insert("version".into(), req.clone().into());
+        }
         Source::System => {
             t.insert("system".into(), true.into());
         }
@@ -490,6 +536,9 @@ fn to_value(d: &Dependency) -> toml::Value {
         }
         if !b.include.is_empty() {
             bt.insert("include".into(), list(&b.include));
+        }
+        if !b.defines.is_empty() {
+            bt.insert("defines".into(), list(&b.defines));
         }
         if let Some(s) = &b.std {
             bt.insert("std".into(), s.clone().into());
@@ -696,7 +745,7 @@ mod tests {
         let dep = Dependency {
             name: "zlib".into(),
             source: Source::Url { url: "https://x.test/z.tar.gz".into(), sha256: H64.into() },
-            build: Some(BuildSpec { sources: vec!["*.c".into()], include: vec![".".into()], std: None }),
+            build: Some(BuildSpec { sources: vec!["*.c".into()], include: vec![".".into()], ..Default::default() }),
         };
         m.add_dependency(false, &dep);
         m.save(&d).unwrap();
@@ -903,6 +952,35 @@ mod tests {
             )
             .unwrap();
             assert!(load(&d).unwrap_err().contains("name"), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn a_version_string_is_a_library_from_the_index() {
+        let t: toml::Table =
+            toml::from_str("fmt = \"^11\"\nzlib = { version = \">=1.2, <2\", build = { defines = [\"A\", \"B=1\"] } }")
+                .unwrap();
+        let d = parse_table(&t).unwrap();
+        let fmt = d.iter().find(|d| d.name == "fmt").unwrap();
+        assert_eq!(fmt.source, Source::Index { req: "^11".into() });
+        let z = d.iter().find(|d| d.name == "zlib").unwrap();
+        assert_eq!(z.build.as_ref().unwrap().defines, ["A", "B=1"]);
+        let back = parse_dependency("zlib", &to_value(z)).unwrap();
+        assert_eq!(&back, z, "it survives being written and read again");
+    }
+
+    #[test]
+    fn bad_versions_and_defines_are_refused() {
+        for (text, why) in [
+            ("a = \"nonsense\"", "version requirement"),
+            ("a = { version = \"1\", git = \"https://github.com/o/a\", tag = \"1\" }", "exactly one"),
+            ("a = { version = \"1\", build = { defines = [\"-DX\"] } }", "define"),
+            ("a = { version = \"1\", build = { defines = [\"X=a b\"] } }", "define"),
+            ("a = { version = \"1\", build = { defines = [\"X=$(y)\"] } }", "define"),
+        ] {
+            let t: toml::Table = toml::from_str(text).unwrap();
+            let e = parse_table(&t).unwrap_err();
+            assert!(e.contains(why), "{text}: {e}");
         }
     }
 }

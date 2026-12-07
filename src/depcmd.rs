@@ -1,4 +1,5 @@
 //! `cforge add`, `remove`, `lock`, `sync`, `update`, `tree` and `outdated`.
+use crate::deps::index::{self, tag_version as parse_version};
 use crate::deps::{self, Cache, Policy};
 use crate::flags::Profile;
 use crate::lockfile::Lock;
@@ -6,7 +7,8 @@ use crate::manifest::{self, Dependency, Manifest, Source};
 use std::path::Path;
 
 /// The three ways to name a dependency, shown when `add` gets none.
-pub const ADD_FORMS: &str = "cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>)\n  \
+pub const ADD_FORMS: &str = "cforge add <name>[@<version>]        (from the index; see `cforge search`)\n  \
+     cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>)\n  \
      cforge add <name> --url <https url> --sha256 <hex>\n  \
      cforge add <name> --system\n  (add --dev to put it in [dev-dependencies])";
 
@@ -19,7 +21,16 @@ pub fn add(root: &Path, cache: &Cache, d: Dependency, dev: bool) -> Result<(), S
     m.dependencies()?;
     m.dev_dependencies()?;
     manifest::validate_dependencies(&m)?;
-    deps::lock(cache, &m, root, Some(std::slice::from_ref(&d.name)))?;
+    let lock = deps::lock(cache, &m, root, Some(std::slice::from_ref(&d.name)))?;
+    // `cforge add fmt` records what it found as `^<version>`, like cargo and uv.
+    if let (Source::Index { req }, Some(l)) = (&d.source, lock.get(&d.name)) {
+        if req == "*" {
+            if let Some(v) = parse_version(&l.resolved) {
+                let req = format!("^{}", v.iter().map(u64::to_string).collect::<Vec<_>>().join("."));
+                m.add_dependency(dev, &Dependency { source: Source::Index { req }, ..d.clone() });
+            }
+        }
+    }
     m.save(root)?;
     crate::platform::status(&format!(
         "Added {} to [{}]",
@@ -125,18 +136,6 @@ pub fn tree(root: &Path, cache: &Cache) -> Result<String, String> {
     Ok(out.join("\n"))
 }
 
-/// "v1.2.3", "1.2" or "release-2.0.1" as numbers; `None` for anything else,
-/// and for pre-releases (rc, alpha, beta, ...), which are never suggested.
-fn parse_version(tag: &str) -> Option<Vec<u64>> {
-    let lower = tag.to_ascii_lowercase();
-    if ["rc", "alpha", "beta", "pre", "dev", "snapshot"].iter().any(|w| lower.contains(w)) {
-        return None;
-    }
-    let start = tag.find(|c: char| c.is_ascii_digit())?;
-    let v: Vec<u64> = tag[start..].split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    Some(v)
-}
-
 /// The newest release tag in `git ls-remote --tags` output.
 fn newest_tag(ls_remote: &str) -> Option<String> {
     ls_remote
@@ -184,27 +183,73 @@ fn git_tags(url: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `cforge outdated`: the project's own tag-pinned libraries that have a
-/// newer release. Changes nothing; run `cforge add` again to take one.
-pub fn outdated(root: &Path) -> Result<String, String> {
+/// One line per index library whose locked version is not the newest the index has.
+fn index_outdated_lines(deps: &[Dependency], lock: &Lock, idx: &index::Index) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in deps {
+        let Source::Index { req } = &d.source else { continue };
+        let Some(l) = lock.get(&d.name) else { continue };
+        let Ok(Some(e)) = idx.get(&d.name) else { continue };
+        let Some(have) = parse_version(&l.resolved) else { continue };
+        let newest = &e.versions[0];
+        if newest.0 > have && newest.0.iter().ne(have.iter()) {
+            let note = if index::satisfies(req, &newest.1) {
+                "`cforge update` takes it"
+            } else {
+                "outside the requirement; edit it to take it"
+            };
+            out.push(format!("{}  {} -> {}  ({note})", d.name, l.resolved, e.latest()));
+        }
+    }
+    out
+}
+
+/// `cforge search [text]`: library names and descriptions from the index. An
+/// exact name also lists its versions.
+pub fn search(cache: &Cache, query: &str) -> Result<String, String> {
+    let idx = index::open(cache, false)?;
+    let found = idx.search(query);
+    if found.is_empty() {
+        return Ok(format!("No library in the index matches {query:?}."));
+    }
+    let width = found.iter().map(|e| e.name.len()).max().unwrap_or(0);
+    let mut out: Vec<String> =
+        found.iter().map(|e| format!("{:<width$}  {:<8}  {}", e.name, e.latest(), e.description)).collect();
+    if let [e] = found.as_slice().iter().filter(|e| e.name == query).collect::<Vec<_>>()[..] {
+        let all: Vec<String> =
+            e.versions.iter().map(|(v, _)| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")).collect();
+        out.push(format!("\nversions: {}\nadd it:   cforge add {}", all.join(", "), e.name));
+    }
+    Ok(out.join("\n"))
+}
+
+/// `cforge outdated`: the project's own libraries that have a newer release
+/// (tag-pinned git ones from their repository, index ones from the index).
+/// Changes nothing; run `cforge add` again to take one.
+pub fn outdated(root: &Path, cache: &Cache) -> Result<String, String> {
     let m: Manifest = manifest::load(root)?;
     let mut all = m.dependencies()?;
     all.extend(m.dev_dependencies()?);
-    let lines = outdated_lines(&all, &git_tags);
+    let mut lines = outdated_lines(&all, &git_tags);
+    if all.iter().any(|d| matches!(d.source, Source::Index { .. })) {
+        let idx = index::open(cache, true)?;
+        lines.extend(index_outdated_lines(&all, &crate::lockfile::load(root)?, &idx));
+    }
     Ok(if lines.is_empty() { "All tag-pinned libraries are up to date.".to_string() } else { lines.join("\n") })
 }
 
 /// Reads `add`'s arguments: the dependency and whether it is a dev-dependency.
 /// An `Err` is a usage error.
 pub fn parse_add(args: &[String]) -> Result<(Dependency, bool), String> {
-    let (mut name, mut git, mut tag, mut rev, mut url, mut sha, mut system, mut dev) =
-        (None, None, None, None, None, None, false, false);
+    let (mut name, mut git, mut tag, mut rev, mut url, mut sha, mut system, mut dev, mut version) =
+        (None, None, None, None, None, None, false, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |what: &str| it.next().cloned().ok_or_else(|| format!("{a} needs a value ({what})"));
         match a.as_str() {
             "--git" => git = Some(value("a repository URL")?),
             "--tag" => tag = Some(value("a tag")?),
+            "--version" => version = Some(value("a version requirement such as ^1.2")?),
             "--rev" => rev = Some(value("a commit")?),
             "--url" => url = Some(value("an https URL")?),
             "--sha256" => sha = Some(value("the archive's SHA-256")?),
@@ -216,8 +261,27 @@ pub fn parse_add(args: &[String]) -> Result<(Dependency, bool), String> {
         }
     }
     let forms = || format!("use one of:\n  {ADD_FORMS}");
-    let name = name.ok_or_else(|| format!("add needs a dependency name; {}", forms()))?;
+    let name: String = name.ok_or_else(|| format!("add needs a dependency name; {}", forms()))?;
+    let (name, at) = match name.split_once('@') {
+        Some((n, r)) => (n.to_string(), Some(r.to_string())),
+        None => (name, None),
+    };
+    let by_index = git.is_none() && url.is_none() && !system;
+    if !by_index && (version.is_some() || at.is_some()) {
+        return Err(format!(
+            "a version requirement only goes with the index, not --git, --url or --system; {}",
+            forms()
+        ));
+    }
     let source = match (git, url, system) {
+        (None, None, false) => {
+            if tag.is_some() || rev.is_some() || sha.is_some() {
+                return Err(format!("--tag, --rev and --sha256 need --git or --url; {}", forms()));
+            }
+            let req = version.or(at).unwrap_or_else(|| "*".to_string());
+            index::Req::parse(&req)?;
+            Source::Index { req }
+        }
         (Some(url), None, false) => {
             if tag.is_none() && rev.is_none() {
                 return Err(format!("--git needs --tag or --rev (a branch name is not enough); {}", forms()));
@@ -369,6 +433,128 @@ mod tests {
         }
     }
 
+    /// A project whose index has `alib` at `versions`, each version served from a test server.
+    fn indexed(label: &str, versions: &[&str]) -> (PathBuf, Cache, Server) {
+        let s = Server::start();
+        let (root, mut cache) = project(label);
+        cache.github_base = Some(format!("http://127.0.0.1:{}", s.port));
+        for v in versions {
+            let toml = "[project]\nname = \"alib\"\nlanguage = \"c\"\nkind = \"lib\"\n";
+            let bytes = tar_gz(&[
+                ("cforge.toml", toml.as_bytes()),
+                ("src/x.c", format!("int x(void){{return {};}}\n", v.len()).as_bytes()),
+            ]);
+            s.route(&format!("/o/alib/archive/refs/tags/v{v}.tar.gz"), Reply::Body(bytes));
+        }
+        let idx = root.join("idx");
+        cache.index = Some(idx.to_string_lossy().into_owned());
+        set_index(&idx, versions);
+        (root, cache, s)
+    }
+
+    fn set_index(idx: &Path, versions: &[&str]) {
+        std::fs::create_dir_all(idx).unwrap();
+        let rows: String = versions.iter().map(|v| format!("\"{v}\" = \"v{v}\"\n")).collect();
+        std::fs::write(
+            idx.join("alib.toml"),
+            format!("description = \"a test library\"\ngit = \"https://github.com/o/alib\"\n[versions]\n{rows}"),
+        )
+        .unwrap();
+    }
+
+    fn by_name(spec: &str) -> Dependency {
+        parse_add(&args(&[spec])).unwrap().0
+    }
+
+    fn locked_tag(root: &Path) -> String {
+        crate::lockfile::load(root).unwrap().get("alib").unwrap().resolved.clone()
+    }
+
+    #[test]
+    fn adding_by_name_takes_the_newest_version_and_records_a_caret_requirement() {
+        let (root, cache, _s) = indexed("byname", &["1.0", "2.0"]);
+        add(&root, &cache, by_name("alib"), false).unwrap();
+        assert_eq!(locked_tag(&root), "v2.0");
+        assert_eq!(
+            manifest::load(&root).unwrap().dependencies().unwrap()[0].source,
+            Source::Index { req: "^2.0".into() }
+        );
+    }
+
+    #[test]
+    fn adding_with_a_range_takes_the_newest_version_inside_it() {
+        let (root, cache, _s) = indexed("range", &["1.0", "1.5", "2.0"]);
+        add(&root, &cache, by_name("alib@^1"), false).unwrap();
+        assert_eq!(locked_tag(&root), "v1.5");
+        assert_eq!(
+            manifest::load(&root).unwrap().dependencies().unwrap()[0].source,
+            Source::Index { req: "^1".into() }
+        );
+        let e = add(&root, &cache, by_name("alib@^3"), false).unwrap_err();
+        assert!(e.contains("2.0") && e.contains("^3"), "{e}");
+        assert_eq!(locked_tag(&root), "v1.5", "a failed add changes nothing");
+    }
+
+    #[test]
+    fn the_lock_holds_a_version_until_update_moves_it_within_the_range() {
+        let (root, cache, s) = indexed("pin", &["2.0"]);
+        add(&root, &cache, by_name("alib"), false).unwrap();
+        let bytes = tar_gz(&[
+            ("cforge.toml", b"[project]\nname = \"alib\"\nlanguage = \"c\"\nkind = \"lib\"\n"),
+            ("src/x.c", b"int x(void){return 9;}\n"),
+        ]);
+        s.route("/o/alib/archive/refs/tags/v2.1.tar.gz", Reply::Body(bytes));
+        set_index(&root.join("idx"), &["2.0", "2.1"]);
+        lock(&root, &cache).unwrap();
+        assert_eq!(locked_tag(&root), "v2.0", "lock alone keeps the pinned version");
+        update(&root, &cache, &["alib".into()]).unwrap();
+        assert_eq!(locked_tag(&root), "v2.1");
+        // Tightening the requirement past the lock relocks to a version that fits.
+        let mut m = manifest::load(&root).unwrap();
+        m.add_dependency(
+            false,
+            &Dependency { name: "alib".into(), source: Source::Index { req: "<2.1".into() }, build: None },
+        );
+        m.save(&root).unwrap();
+        lock(&root, &cache).unwrap();
+        assert_eq!(locked_tag(&root), "v2.0");
+    }
+
+    #[test]
+    fn outdated_reports_index_libraries_and_whether_the_requirement_allows_the_new_version() {
+        let (root, cache, s) = indexed("outd", &["1.0"]);
+        add(&root, &cache, by_name("alib"), false).unwrap();
+        assert_eq!(outdated(&root, &cache).unwrap(), "All tag-pinned libraries are up to date.");
+        s.route("/o/alib/archive/refs/tags/v2.0.tar.gz", Reply::Body(tar_gz(&[("f.c", b"x")])));
+        set_index(&root.join("idx"), &["1.0", "2.0"]);
+        let out = outdated(&root, &cache).unwrap();
+        assert!(out.contains("alib  v1.0 -> 2.0") && out.contains("outside the requirement"), "{out}");
+    }
+
+    #[test]
+    fn search_lists_matches_and_the_versions_of_an_exact_name() {
+        let (_root, cache, _s) = indexed("srch", &["1.0", "2.0"]);
+        assert!(search(&cache, "test lib").unwrap().contains("alib"));
+        let one = search(&cache, "alib").unwrap();
+        assert!(one.contains("2.0, 1.0") && one.contains("cforge add alib"), "{one}");
+        assert!(search(&cache, "zzz").unwrap().contains("No library"));
+    }
+
+    #[test]
+    fn a_locked_index_library_builds_without_the_index_or_the_network() {
+        let (root, cache, s) = indexed("frozen", &["1.0"]);
+        add(&root, &cache, by_name("alib"), false).unwrap();
+        s.stop();
+        std::fs::remove_dir_all(root.join("idx")).unwrap();
+        lock(&root, &cache).unwrap(); // covered by the lock: nothing to ask
+        let mut offline = cache.clone();
+        offline.offline = true;
+        offline.index = Some(root.join("gone").to_string_lossy().into_owned());
+        let l = crate::lockfile::load(&root).unwrap();
+        let d = index::concretize(&offline, &by_name("alib@^1"), &l, false).unwrap();
+        assert!(matches!(d.source, Source::Git { tag: Some(ref t), .. } if t == "v1.0"), "{d:?}");
+    }
+
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
@@ -381,7 +567,9 @@ mod tests {
         let (d, _) = parse_add(&args(&["m", "--system"])).unwrap();
         assert_eq!(d.source, Source::System);
         for bad in [
-            &["z"][..],
+            &["z", "--tag", "1.0"][..],
+            &["z@^1", "--system"],
+            &["z@oops"],
             &["z", "--url", "https://x.org/a.tgz"],
             &["z", "--git", "https://github.com/o/z"],
             &["z", "--system", "--url", "https://x.org/a.tgz", "--sha256", "ab"],
@@ -390,9 +578,20 @@ mod tests {
             &["z", "--tag"],
         ] {
             let e = parse_add(&args(bad)).unwrap_err();
-            assert!(e.contains("--system") || e.contains("unknown") || e.contains("needs a value"), "{bad:?}: {e}");
+            assert!(
+                e.contains("--system")
+                    || e.contains("unknown")
+                    || e.contains("needs a value")
+                    || e.contains("version requirement"),
+                "{bad:?}: {e}"
+            );
         }
-        assert!(parse_add(&args(&["z"])).unwrap_err().contains("--git <url>"));
+        assert!(parse_add(&args(&["--system"])).unwrap_err().contains("--git <url>"));
+        let (d, _) = parse_add(&args(&["fmt@^10"])).unwrap();
+        assert_eq!((d.name.as_str(), d.source), ("fmt", Source::Index { req: "^10".into() }));
+        let (d, _) = parse_add(&args(&["fmt", "--version", ">=9, <11"])).unwrap();
+        assert_eq!(d.source, Source::Index { req: ">=9, <11".into() });
+        assert_eq!(parse_add(&args(&["fmt"])).unwrap().0.source, Source::Index { req: "*".into() });
     }
 
     #[test]

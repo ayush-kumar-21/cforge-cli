@@ -261,6 +261,8 @@ pub struct Extras {
     pub own_includes: Vec<PathBuf>,
     /// Build only the library: no extra programs, no tests.
     pub library_only: bool,
+    /// `-D` definitions for a library built from a recipe.
+    pub defines: Vec<String>,
     /// Built dependencies: `-isystem` their headers, link their archives and libraries.
     pub deps: Vec<crate::deps::build::Built>,
 }
@@ -295,6 +297,8 @@ fn link_flags(deps: &[&crate::deps::build::Built]) -> Vec<String> {
 
 fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extras: &Extras) -> Result<Plan, String> {
     let lang = m.project.language;
+    let mut extra = extra;
+    extra.extend(extras.defines.iter().map(|d| format!("-D{d}")));
     let std = opts.standard.clone().unwrap_or_else(|| m.project.standard.clone());
     crate::manifest::validate_standard(lang, &std)?;
     let (dev_deps, main_deps): (Vec<&crate::deps::build::Built>, Vec<&crate::deps::build::Built>) =

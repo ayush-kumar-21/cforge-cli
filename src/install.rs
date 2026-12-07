@@ -408,7 +408,7 @@ pub fn install_source(
     let (shown, resolved) = match &source {
         Source::Git { url, tag, rev } => (url.clone(), tag.clone().or_else(|| rev.clone()).unwrap_or_default()),
         Source::Url { url, .. } => (crate::deps::fetch::display_url(url), crate::deps::fetch::display_url(url)),
-        Source::System => unreachable!(),
+        Source::System | Source::Index { .. } => unreachable!(),
     };
     let r = Receipt { name: s.name, version: s.version, source: shown, resolved, hash, files };
     write_receipt(prefix, &r)?;
