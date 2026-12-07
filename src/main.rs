@@ -50,13 +50,18 @@ pub fn usage() -> ! {
     row("clean", "[--all]", "Remove this mode's build output (--all removes every mode)");
     println!();
     println!("LIBRARIES");
-    row("add", "<name> <source> [--dev]", "Add a library: --git <url> --tag|--rev, --url <url> --sha256, or --system");
+    row(
+        "add",
+        "<name>[@ver] [--dev]",
+        "Add a library by name from the index, or: --git <url> --tag|--rev, --url <url> --sha256, --system",
+    );
+    row("search", "[text]", "Find libraries in the index");
     row("remove", "<name>", "Remove a library from cforge.toml and cforge.lock");
     row("lock", "", "Fetch and record whatever cforge.lock does not cover yet");
     row("sync", "", "Fetch and build every library so later builds need no network");
     row("update", "[name]", "Fetch libraries again and relock them");
     row("tree", "", "Show the project and its libraries");
-    row("outdated", "", "List tag-pinned git libraries that have a newer release (needs git and the network)");
+    row("outdated", "", "List libraries (index or tag-pinned git) that have a newer release (needs the network)");
     println!();
     println!("PACKAGING");
     row("package", "", "Archive the built programs, library and headers (release by default)");
@@ -256,11 +261,20 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("toolchain", Some("list")) => Some("Usage: cforge toolchain list\n\nShows detected compilers and the project's pin."),
         ("toolchain", Some("default")) => Some("Usage: cforge toolchain default\n\nRemoves the project's compiler pin."),
         ("toolchain", _) => Some("Usage: cforge toolchain list|install|use|default|remove ..."),
+        ("search", _) => Some(
+            "Usage: cforge search [text]\n\n\
+             Lists the libraries in the index whose name or description contains the text (all if none), with\n\
+             their newest version. An exact name also lists every version. The index is a folder of small files\n\
+             in a git repository (CFORGE_INDEX points cforge at another one: an https URL of a .tar.gz, or a folder).",
+        ),
         ("add", _) => Some(
-            "Usage: cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>) [--dev]\n       \
+            "Usage: cforge add <name>[@<version>] [--dev]\n       \
+             cforge add <name> --git <url> (--tag <tag> | --rev <40-hex commit>) [--dev]\n       \
              cforge add <name> --url <https url> --sha256 <hex> [--dev]\n       \
              cforge add <name> --system [--dev]\n\n\
              Fetches and locks the library, then adds it to cforge.toml (nothing changes if that fails).\n\
+             By name, cforge picks the newest version from the index and records it as ^<version>; ask for another\n\
+             range with fmt@^10, fmt@\"~10.2\" or fmt@\">=9, <11\". The lock pins the exact tag; `cforge update` moves it.\n\
              Git sources are GitHub only and always a tag or commit. --dev: linked only for tests.",
         ),
         ("remove", _) => Some("Usage: cforge remove <name>\n\nRemoves it from cforge.toml and cforge.lock. The shared cache keeps its files."),
@@ -371,7 +385,7 @@ fn dependency_command(cmd: &str, args: &[String]) {
         let flag = if f.frozen { "--frozen" } else { "--locked" };
         die(&format!("'{cmd}' changes cforge.toml or cforge.lock, which {flag} forbids"));
     }
-    if f.dry_run && !matches!(cmd, "tree" | "outdated") {
+    if f.dry_run && !matches!(cmd, "tree" | "outdated" | "search") {
         platform::status(&format!("+ cforge {cmd} (dry run: nothing is fetched or written)"));
         return;
     }
@@ -388,7 +402,8 @@ fn dependency_command(cmd: &str, args: &[String]) {
         "update" => depcmd::update(&root, &cache, args),
         "sync" => depcmd::sync(&root, &cache, f.mode(), policy),
         "outdated" if f.frozen => Err("'outdated' needs the network, which --frozen forbids".to_string()),
-        "outdated" => depcmd::outdated(&root).map(|t| println!("{t}")),
+        "outdated" => depcmd::outdated(&root, &cache).map(|t| println!("{t}")),
+        "search" => depcmd::search(&cache, &args.join(" ")).map(|t| println!("{t}")),
         _ => depcmd::tree(&root, &cache).map(|t| println!("{t}")),
     };
     if let Err(e) = result {
@@ -538,11 +553,10 @@ fn main() {
             }
         }
         "bindings" => unavailable(cmd, "not available in this version"),
-        "list" | "search" | "deps" => unavailable(
-            cmd,
-            "gone: `cforge tree` shows a project's libraries and `cforge add` adds one (there is no central index)",
-        ),
-        "add" | "remove" | "lock" | "sync" | "update" | "tree" | "outdated" => dependency_command(cmd, args),
+        "list" | "deps" => {
+            unavailable(cmd, "gone: `cforge tree` shows a project's libraries and `cforge search` finds one")
+        }
+        "add" | "remove" | "lock" | "sync" | "update" | "tree" | "outdated" | "search" => dependency_command(cmd, args),
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),
