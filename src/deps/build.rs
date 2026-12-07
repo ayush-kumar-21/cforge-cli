@@ -187,8 +187,7 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     manifest::validate_standard(lang, &m.project.standard).map_err(|e| format!("dependency {name:?}: {e}"))?;
     m.paths.src = ".".into();
     let own_includes: Vec<PathBuf> = spec.include.iter().map(PathBuf::from).collect();
-    let extras =
-        Extras { sources: Some(files), own_includes, library_only: true, defines, ..Extras::default() };
+    let extras = Extras { sources: Some(files), own_includes, library_only: true, defines, ..Extras::default() };
     Ok(Prepared { manifest: m, extras, own_deps: requires, include_dirs })
 }
 
@@ -362,11 +361,7 @@ impl Walk<'_> {
             libs,
             lib_dirs: Vec::new(),
             // What the library's headers need to agree with how it was built.
-            system_flags: d
-                .build
-                .iter()
-                .flat_map(|b| b.public_defines.iter().map(|x| format!("-D{x}")))
-                .collect(),
+            system_flags: d.build.iter().flat_map(|b| b.public_defines.iter().map(|x| format!("-D{x}"))).collect(),
             dev: false,
         })
     }
