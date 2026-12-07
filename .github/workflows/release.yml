@@ -74,6 +74,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+      id-token: write       # keyless signing of the build provenance
+      attestations: write
     steps:
       - uses: actions/checkout@v7
 
@@ -111,6 +113,14 @@ jobs:
           (Get-FileHash -Algorithm SHA256 '${{ matrix.asset }}').Hash.ToLower() |
             Out-File -NoNewline -Encoding ascii '${{ matrix.asset }}.sha256'
 
+      # Signed (Sigstore, keyless) statement that this exact file was built
+      # by this workflow from this commit. Unlike the .sha256 next to it, it
+      # still holds if someone swaps both files on the release page:
+      #   gh attestation verify <asset> --repo ayush-kumar-21/cforge-cli
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ matrix.asset }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
@@ -119,12 +129,39 @@ jobs:
             ${{ matrix.asset }}.sha256
           if-no-files-found: error
 
+  # Built apart from `publish` on purpose: cargo-cyclonedx is third-party code,
+  # and it must not run in the job that holds the write token.
+  sbom:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # CycloneDX list of every crate that went into the binaries, from
+      # Cargo.lock, so customers can feed it to their own scanners.
+      - run: |
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --format json --override-filename cforge-sbom
+          mv cforge-sbom.json cforge-sbom.cdx.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cforge-sbom
+          path: cforge-sbom.cdx.json
+          if-no-files-found: error
+
   # Publishing happens exactly once, here. When each matrix job called
   # action-gh-release itself, two of them raced: both saw no existing
   # release for the tag and both created one, leaving an empty draft
   # alongside the real release every time.
   publish:
-    needs: build
+    needs: [build, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -133,6 +170,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # One file to check everything with: sha256sum -c SHA256SUMS
+      # (the per-asset .sha256 files stay: the updater and installers use them).
+      - name: SHA256SUMS
+        working-directory: dist
+        run: sha256sum $(ls cforge-* | grep -v '\.sha256$') > SHA256SUMS
 
       - name: List what will be published
         run: ls -l dist

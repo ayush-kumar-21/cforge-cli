@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Release trust
+- Release binaries carry a signed build-provenance attestation (`gh attestation verify <file> --repo ayush-kumar-21/cforge-cli`); each release also publishes `SHA256SUMS` and a CycloneDX SBOM (`cforge-sbom.cdx.json`). Code signing is still not done.
+
 ### Archives
 - A library archive that contains symbolic or hard links (zstd's test folder has one) is now extracted without them instead of being refused whole. The links are never created, so nothing can point out of the folder.
 

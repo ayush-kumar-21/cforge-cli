@@ -74,7 +74,19 @@ sha256sum cforge-linux-x86_64   # must match the .sha256 contents
 Also check that the artifact came from the Releases page itself rather than a
 fork or mirror.
 
-What this does *not* cover: the binaries are not code-signed or notarized,
-so macOS Gatekeeper still treats them as unidentified, and the checksum
-proves only that you received what the release workflow published — it is
-not a signature over who published it.
+Every release binary also carries a signed build-provenance attestation
+(Sigstore, keyless): proof that this exact file was built by this repository's
+release workflow from a specific commit. Unlike the checksum, it still holds if
+someone replaces both the binary and its `.sha256` on the release page:
+
+```sh
+gh attestation verify cforge-linux-x86_64 --repo ayush-kumar-21/cforge-cli
+```
+
+Each release also lists everything in one `SHA256SUMS` (`sha256sum -c SHA256SUMS`)
+and ships `cforge-sbom.cdx.json`, a CycloneDX software bill of materials of
+every crate in the binaries, for your own vulnerability scanners.
+
+What this does *not* cover: the binaries are not code-signed or notarized
+(that needs a paid Apple/Microsoft certificate), so macOS Gatekeeper and
+Windows SmartScreen still treat them as unidentified.
