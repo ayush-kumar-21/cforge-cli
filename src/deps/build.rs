@@ -170,6 +170,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
         }
         let mut m = Manifest::new(name, Lang::C, Kind::HeaderOnly, None);
         m.paths.src = ".".into();
+        m.link.libs = spec.link.clone();
+        m.link.windows = spec.link_windows.clone();
         return Ok(Prepared {
             manifest: m,
             extras: Extras { library_only: true, ..Extras::default() },
@@ -186,6 +188,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     let mut m = Manifest::new(name, lang, Kind::Lib, spec.std.as_deref());
     manifest::validate_standard(lang, &m.project.standard).map_err(|e| format!("dependency {name:?}: {e}"))?;
     m.paths.src = ".".into();
+    m.link.libs = spec.link.clone();
+    m.link.windows = spec.link_windows.clone();
     let own_includes: Vec<PathBuf> = spec.include.iter().map(PathBuf::from).collect();
     let extras = Extras { sources: Some(files), own_includes, library_only: true, defines, ..Extras::default() };
     Ok(Prepared { manifest: m, extras, own_deps: requires, include_dirs })
@@ -556,7 +560,13 @@ mod tests {
         let b = d.build.as_mut().unwrap();
         b.requires = vec![("fmt".into(), "^11".into())];
         b.public_defines = vec!["LG_EXTERNAL".into()];
+        b.link = vec!["m".into()];
+        b.link_windows = vec!["ws2_32".into()];
         let p = prepare(&d, &dir).unwrap();
+        assert_eq!(
+            (p.manifest.link.libs.clone(), p.manifest.link.windows.clone()),
+            (vec!["m".to_string()], vec!["ws2_32".to_string()])
+        );
         assert_eq!(p.own_deps.len(), 1);
         assert_eq!(p.own_deps[0].name, "fmt");
         assert_eq!(p.own_deps[0].source, Source::Index { req: "^11".into() });
