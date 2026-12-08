@@ -5,6 +5,8 @@
 ### Library index
 - Recipes can say `defines_windows` and `public_defines_windows`: the same as `defines`/`public_defines`, only when building on Windows (for a library that needs a different switch there).
 
+## 0.2.0 — 2026-12-08
+
 ### Release trust
 - Release binaries carry a signed build-provenance attestation (`gh attestation verify <file> --repo ayush-kumar-21/cforge-cli`); each release also publishes `SHA256SUMS` and a CycloneDX SBOM (`cforge-sbom.cdx.json`). Code signing is still not done.
 
