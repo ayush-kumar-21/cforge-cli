@@ -196,6 +196,13 @@ pub struct Index {
 }
 
 impl Index {
+    /// The text of one entry's file, as published.
+    pub fn raw(&self, name: &str) -> Option<String> {
+        manifest::valid_name(name)
+            .then(|| std::fs::read_to_string(self.dir.join(format!("{name}.toml"))).ok())
+            .flatten()
+    }
+
     pub fn get(&self, name: &str) -> Result<Option<Entry>, String> {
         if !manifest::valid_name(name) {
             return Err(format!("{name:?} is not a valid library name"));
@@ -295,6 +302,16 @@ pub fn open(cache: &Cache, refresh: bool) -> Result<Index, String> {
 pub fn concretize(cache: &Cache, d: &Dependency, lock: &Lock, refresh: bool) -> Result<Dependency, String> {
     let Source::Index { req } = &d.source else { return Ok(d.clone()) };
     let pinned = lock.get(&d.name).filter(|l| !refresh && l.hash.len() == 64 && satisfies(req, &l.resolved));
+    // A vendored recipe for a locked version is used as is: the build then depends on
+    // nothing but the project (`cforge vendor`), not on what the index says today.
+    if let (Some(l), Some(text)) = (pinned, cache.vendored_recipe(&d.name)) {
+        if let Ok(e) = Entry::parse(&d.name, &text) {
+            if e.versions.iter().any(|(_, t)| *t == l.resolved) {
+                let source = Source::Git { url: e.git.clone(), tag: Some(l.resolved.clone()), rev: None };
+                return Ok(Dependency { name: d.name.clone(), source, build: d.build.clone().or(e.build.clone()) });
+            }
+        }
+    }
     let entry = match open(cache, refresh).and_then(|i| i.get(&d.name)) {
         Ok(Some(e)) => e,
         Ok(None) => {
@@ -354,6 +371,34 @@ mod tests {
         let err = e.pick("^12").unwrap_err();
         assert!(err.contains("11.0.2") && err.contains("9.1.0"), "{err}");
         assert_eq!(e.build.as_ref().unwrap().sources, ["src/format.cc"]);
+    }
+
+    #[test]
+    fn a_vendored_recipe_is_used_for_a_locked_version_without_the_index() {
+        let root = std::env::temp_dir().join(format!("cforge_vendor_recipe_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("vendor/index")).unwrap();
+        std::fs::write(root.join("vendor/index/fmt.toml"), FMT).unwrap();
+        let mut cache = Cache::at(&root.join("cache")).with_vendor(&root);
+        cache.index = Some(root.join("no-such-index").display().to_string());
+        let mut lock = Lock::empty();
+        lock.upsert(crate::lockfile::Locked {
+            name: "fmt".into(),
+            source: "https://github.com/fmtlib/fmt".into(),
+            resolved: "10.2.1".into(),
+            hash: "a".repeat(64),
+        });
+        let d = Dependency { name: "fmt".into(), source: Source::Index { req: "^10".into() }, build: None };
+        let c = concretize(&cache, &d, &lock, false).unwrap();
+        assert_eq!(c.build.unwrap().sources, ["src/format.cc"], "the recipe came from vendor/index");
+        // A version the vendored recipe does not list is not trusted to it.
+        lock.upsert(crate::lockfile::Locked {
+            name: "fmt".into(),
+            source: "x".into(),
+            resolved: "99.0.0".into(),
+            hash: "a".repeat(64),
+        });
+        assert!(concretize(&cache, &d, &lock, false).is_err());
     }
 
     #[test]

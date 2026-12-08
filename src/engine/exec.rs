@@ -204,7 +204,7 @@ fn check_no_links(dir: &Path) -> Result<(), String> {
 /// Loads the project in `root`, plans and runs it.
 pub fn build(root: &Path, opts: &plan::Options, jobs: Option<usize>) -> Result<(Plan, Summary), String> {
     let policy = crate::deps::Policy::from_flags();
-    let mut cache = crate::deps::Cache::standard();
+    let mut cache = crate::deps::Cache::standard().with_vendor(root);
     cache.offline = policy == crate::deps::Policy::Frozen;
     build_in(root, opts, jobs, &cache, policy)
 }

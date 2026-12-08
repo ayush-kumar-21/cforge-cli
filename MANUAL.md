@@ -182,6 +182,24 @@ With no sources and a headers folder it is header-only; sources in the top folde
 library. Headers are added with `-isystem`, so a library's own warnings do not
 reach you.
 
+### Vendoring
+
+`cforge vendor` locks and fetches every library (transitive ones too), then copies each
+archive into `vendor/archives/<sha256>` and the index recipe it was built from into
+`vendor/index/<name>.toml`. Commit `vendor/`. While it exists, cforge looks there before
+its cache and the network, and uses the vendored recipe for a locked version, so the project
+builds from an empty cache with no network and no index:
+
+```sh
+cforge vendor
+CFORGE_CACHE=$(mktemp -d) cforge build --frozen    # works anywhere, same bytes
+```
+
+The sha256 in `cforge.lock` is still checked against every vendored file, so a changed file
+is refused, never trusted because it is in the repository. Run `cforge vendor` again after
+`add`, `remove` or `update`; entries the lock no longer lists are removed. `cforge add` and
+`cforge update` still use the live index.
+
 ### Lock file
 
 `cforge.lock` has one entry per library: `name`, `source` (the URL from the
