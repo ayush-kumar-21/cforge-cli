@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-(nothing yet)
+### Library index
+- Recipes can say `defines_windows` and `public_defines_windows`: the same as `defines`/`public_defines`, only when building on Windows (for a library that needs a different switch there).
 
 ## 0.2.0 — 2026-12-08
 
