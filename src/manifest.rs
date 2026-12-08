@@ -511,6 +511,26 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
         None => None,
         Some(b) => {
             let bt = b.as_table().ok_or_else(|| bad("build must be a table"))?;
+            const KEYS: &[&str] = &[
+                "sources",
+                "include",
+                "defines",
+                "public_defines",
+                "defines_windows",
+                "public_defines_windows",
+                "requires",
+                "link",
+                "link_windows",
+                "std",
+            ];
+            // A key this cforge does not know would otherwise do nothing; say so (a recipe
+            // written for a newer cforge, or a typo, must not build quietly without it).
+            if let Some(k) = bt.keys().find(|k| !KEYS.contains(&k.as_str())) {
+                return Err(bad(&format!(
+                    "unknown build key {k:?} (known: {}); a newer cforge may know it, try `cforge self-update`",
+                    KEYS.join(", ")
+                )));
+            }
             let spec = BuildSpec {
                 sources: strings(bt.get("sources"), "build.sources").map_err(|e| bad(&e))?,
                 include: strings(bt.get("include"), "build.include").map_err(|e| bad(&e))?,
@@ -1040,6 +1060,7 @@ mod tests {
             ("requires = { fmt = \"^x\" }", "requires"),
             ("requires = [\"fmt\"]", "requires"),
             ("public_defines = [\"-DX\"]", "define"),
+            ("sorces = [\"*.c\"]", "unknown build key"),
             ("defines_windows = [\"-DX\"]", "define"),
             ("public_defines_windows = [\"X=a b\"]", "define"),
             ("link = [\"-lm\"]", "link"),
