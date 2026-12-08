@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+(nothing yet)
+
+## 0.2.0 — 2026-12-08
+
 ### Release trust
 - Release binaries carry a signed build-provenance attestation (`gh attestation verify <file> --repo ayush-kumar-21/cforge-cli`); each release also publishes `SHA256SUMS` and a CycloneDX SBOM (`cforge-sbom.cdx.json`). Code signing is still not done.
 
