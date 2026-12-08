@@ -602,9 +602,9 @@ mod tests {
         };
         let (own, user) = (effective_defines(&b, true), effective_defines(&b, false));
         if cfg!(windows) {
-            assert_eq!((own, user), (vec!["D", "P", "DW", "PW"], vec!["P", "PW"]));
+            assert_eq!((own.join(" "), user.join(" ")), ("D P DW PW".to_string(), "P PW".to_string()));
         } else {
-            assert_eq!((own, user), (vec!["D", "P"], vec!["P"]));
+            assert_eq!((own.join(" "), user.join(" ")), ("D P".to_string(), "P".to_string()));
         }
     }
 
