@@ -138,6 +138,21 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
         });
     }
     let spec = d.build.clone().unwrap_or_default();
+    // Generated headers a library ships in template form. The source folder is shared by
+    // hash, so the result is the same every time; an existing target is left alone.
+    for (from, to) in &spec.copy {
+        let (src, dst) = (dir.join(from), dir.join(to));
+        if !dst.exists() {
+            if !src.is_file() {
+                return Err(format!("dependency {name:?}: build.copy source {from:?} is not a file in the library"));
+            }
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("dependency {name:?}: {}: {e}", parent.display()))?;
+            }
+            std::fs::copy(&src, &dst).map_err(|e| format!("dependency {name:?}: copying {from:?} to {to:?}: {e}"))?;
+        }
+    }
     let requires: Vec<Dependency> = spec
         .requires
         .iter()
@@ -606,6 +621,17 @@ mod tests {
         } else {
             assert_eq!((own.join(" "), user.join(" ")), ("D P".to_string(), "P".to_string()));
         }
+    }
+
+    #[test]
+    fn build_copy_puts_a_shipped_template_in_place_and_a_missing_source_is_an_error() {
+        let dir = tree("copy", &[("cfg/x.h.prebuilt", "#define X 1\n"), ("x.c", "int x;\n")]);
+        let mut d = dep("cp", spec(&["*.c"], &["."]));
+        d.build.as_mut().unwrap().copy = vec![("cfg/x.h.prebuilt".into(), "x.h".into())];
+        prepare(&d, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("x.h")).unwrap(), "#define X 1\n");
+        d.build.as_mut().unwrap().copy = vec![("nope.in".into(), "y.h".into())];
+        assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("not a file")));
     }
 
     #[test]

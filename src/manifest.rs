@@ -168,6 +168,9 @@ pub struct BuildSpec {
     /// System libraries to link (`-l<name>`), everywhere / on Windows only.
     pub link: Vec<String>,
     pub link_windows: Vec<String>,
+    /// Files to copy inside the library's folder before building, (from, to):
+    /// for headers a library ships as `*.prebuilt` or `*.in` that its own build generates.
+    pub copy: Vec<(String, String)>,
     pub std: Option<String>,
 }
 
@@ -419,6 +422,21 @@ fn link_name_ok(lib: &str) -> bool {
         && lib.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
 }
 
+/// `copy = { "scripts/x.h.prebuilt" = "x.h" }`: both paths stay inside the library's folder.
+fn copies(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let t = v.as_table().ok_or("build.copy must be a table of \"from\" = \"to\" paths")?;
+    let mut out = Vec::new();
+    for (from, to) in t {
+        let to = to.as_str().ok_or(format!("build.copy.{from:?} must be a path string"))?;
+        if !glob_ok(from) || !glob_ok(to) || from.contains('*') {
+            return Err(format!("build.copy {from:?} -> {to:?}: both must be plain paths inside the library's folder"));
+        }
+        out.push((from.clone(), to.to_string()));
+    }
+    Ok(out)
+}
+
 /// `requires = { fmt = "^11" }`: names of index libraries and their version requirements.
 fn requires(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
     let Some(v) = v else { return Ok(Vec::new()) };
@@ -521,6 +539,7 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 "requires",
                 "link",
                 "link_windows",
+                "copy",
                 "std",
             ];
             // A key this cforge does not know would otherwise do nothing; say so (a recipe
@@ -540,6 +559,7 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 public_defines_windows: strings(bt.get("public_defines_windows"), "build.public_defines_windows")
                     .map_err(|e| bad(&e))?,
                 requires: requires(bt.get("requires")).map_err(|e| bad(&e))?,
+                copy: copies(bt.get("copy")).map_err(|e| bad(&e))?,
                 link: strings(bt.get("link"), "build.link").map_err(|e| bad(&e))?,
                 link_windows: strings(bt.get("link_windows"), "build.link_windows").map_err(|e| bad(&e))?,
                 std: bt.get("std").and_then(|x| x.as_str()).map(String::from),
@@ -612,6 +632,10 @@ fn to_value(d: &Dependency) -> toml::Value {
         }
         if !b.public_defines_windows.is_empty() {
             bt.insert("public_defines_windows".into(), list(&b.public_defines_windows));
+        }
+        if !b.copy.is_empty() {
+            let c = b.copy.iter().map(|(f, t)| (f.clone(), toml::Value::String(t.clone())));
+            bt.insert("copy".into(), toml::Value::Table(c.collect()));
         }
         if !b.link.is_empty() {
             bt.insert("link".into(), list(&b.link));
@@ -1041,11 +1065,12 @@ mod tests {
     #[test]
     fn requires_and_public_defines_are_read_written_and_checked() {
         let t: toml::Table = toml::from_str(
-            "log = { version = \"1\", build = { sources = [\"*.c\"], public_defines = [\"LOG_X\", \"LOG_V=2\"], defines_windows = [\"W=1\"], public_defines_windows = [\"WP\"], link = [\"m\"], link_windows = [\"ws2_32\"], requires = { fmt = \">=10, <13\" } } }",
+            "log = { version = \"1\", build = { sources = [\"*.c\"], public_defines = [\"LOG_X\", \"LOG_V=2\"], defines_windows = [\"W=1\"], public_defines_windows = [\"WP\"], copy = { \"a.in\" = \"a.h\" }, link = [\"m\"], link_windows = [\"ws2_32\"], requires = { fmt = \">=10, <13\" } } }",
         )
         .unwrap();
         let d = parse_table(&t).unwrap();
         let b = d[0].build.as_ref().unwrap();
+        assert_eq!(b.copy, [("a.in".to_string(), "a.h".to_string())]);
         assert_eq!(b.public_defines, ["LOG_X", "LOG_V=2"]);
         assert_eq!(
             (&b.defines_windows[..], &b.public_defines_windows[..]),
@@ -1063,6 +1088,9 @@ mod tests {
             ("sorces = [\"*.c\"]", "unknown build key"),
             ("defines_windows = [\"-DX\"]", "define"),
             ("public_defines_windows = [\"X=a b\"]", "define"),
+            ("copy = { \"../a\" = \"b\" }", "copy"),
+            ("copy = { a = \"/etc/b\" }", "copy"),
+            ("copy = { a = 1 }", "copy"),
             ("link = [\"-lm\"]", "link"),
             ("link_windows = [\"a b\"]", "link"),
         ] {
