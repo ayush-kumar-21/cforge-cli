@@ -102,6 +102,24 @@ fn suggest_table(name: &str, dir: &Path, sources: &[PathBuf]) -> String {
     format!("[dependencies.{name}.build]\nsources = [{list}]\ninclude = [{include:?}]")
 }
 
+/// The `-D` values of a recipe for this host: `defines` and `public_defines`
+/// (`own` = for compiling the library, which takes both kinds; consumers get
+/// only the public ones), plus the Windows-only lists when building on Windows.
+fn effective_defines(b: &manifest::BuildSpec, own: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    if own {
+        v.extend(b.defines.iter().cloned());
+    }
+    v.extend(b.public_defines.iter().cloned());
+    if cfg!(windows) {
+        if own {
+            v.extend(b.defines_windows.iter().cloned());
+        }
+        v.extend(b.public_defines_windows.iter().cloned());
+    }
+    v
+}
+
 /// How to build the dependency `d` whose sources are in `dir`.
 pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     let name = &d.name;
@@ -179,7 +197,7 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             include_dirs,
         });
     }
-    let defines: Vec<String> = spec.defines.iter().chain(&spec.public_defines).cloned().collect();
+    let defines = effective_defines(&spec, true);
     let langs: Vec<Lang> = files.iter().filter_map(|f| plan::source_lang(f)).collect();
     let lang = langs[0];
     if langs.iter().any(|l| *l != lang) {
@@ -365,7 +383,7 @@ impl Walk<'_> {
             libs,
             lib_dirs: Vec::new(),
             // What the library's headers need to agree with how it was built.
-            system_flags: d.build.iter().flat_map(|b| b.public_defines.iter().map(|x| format!("-D{x}"))).collect(),
+            system_flags: d.build.iter().flat_map(|b| effective_defines(b, false)).map(|x| format!("-D{x}")).collect(),
             dev: false,
         })
     }
@@ -571,6 +589,23 @@ mod tests {
         assert_eq!(p.own_deps[0].name, "fmt");
         assert_eq!(p.own_deps[0].source, Source::Index { req: "^11".into() });
         assert_eq!(p.extras.defines, ["LG_EXTERNAL"], "the library is built with its public defines too");
+    }
+
+    #[test]
+    fn windows_only_defines_apply_only_on_windows_and_consumers_get_only_public_ones() {
+        let b = manifest::BuildSpec {
+            defines: vec!["D".into()],
+            public_defines: vec!["P".into()],
+            defines_windows: vec!["DW".into()],
+            public_defines_windows: vec!["PW".into()],
+            ..Default::default()
+        };
+        let (own, user) = (effective_defines(&b, true), effective_defines(&b, false));
+        if cfg!(windows) {
+            assert_eq!((own, user), (vec!["D", "P", "DW", "PW"], vec!["P", "PW"]));
+        } else {
+            assert_eq!((own, user), (vec!["D", "P"], vec!["P"]));
+        }
     }
 
     #[test]

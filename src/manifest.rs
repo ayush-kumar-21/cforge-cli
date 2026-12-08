@@ -160,6 +160,9 @@ pub struct BuildSpec {
     /// Like `defines`, and also given to every project that uses the library
     /// (what its headers need to agree with how it was built).
     pub public_defines: Vec<String>,
+    /// The same two, only when building on Windows.
+    pub defines_windows: Vec<String>,
+    pub public_defines_windows: Vec<String>,
     /// Index libraries this one is built against, as (name, version requirement).
     pub requires: Vec<(String, String)>,
     /// System libraries to link (`-l<name>`), everywhere / on Windows only.
@@ -513,6 +516,9 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 include: strings(bt.get("include"), "build.include").map_err(|e| bad(&e))?,
                 defines: strings(bt.get("defines"), "build.defines").map_err(|e| bad(&e))?,
                 public_defines: strings(bt.get("public_defines"), "build.public_defines").map_err(|e| bad(&e))?,
+                defines_windows: strings(bt.get("defines_windows"), "build.defines_windows").map_err(|e| bad(&e))?,
+                public_defines_windows: strings(bt.get("public_defines_windows"), "build.public_defines_windows")
+                    .map_err(|e| bad(&e))?,
                 requires: requires(bt.get("requires")).map_err(|e| bad(&e))?,
                 link: strings(bt.get("link"), "build.link").map_err(|e| bad(&e))?,
                 link_windows: strings(bt.get("link_windows"), "build.link_windows").map_err(|e| bad(&e))?,
@@ -523,7 +529,9 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                     "build link library {l:?} may only contain letters, digits, '_', '+', '.' and '-'"
                 )));
             }
-            if let Some(d) = spec.defines.iter().chain(&spec.public_defines).find(|d| !define_ok(d)) {
+            let all_defines =
+                [&spec.defines, &spec.public_defines, &spec.defines_windows, &spec.public_defines_windows];
+            if let Some(d) = all_defines.into_iter().flatten().find(|d| !define_ok(d)) {
                 return Err(bad(&format!(
                     "build define {d:?} must look like NAME or NAME=value (letters, digits, _ . + -)"
                 )));
@@ -578,6 +586,12 @@ fn to_value(d: &Dependency) -> toml::Value {
         }
         if !b.public_defines.is_empty() {
             bt.insert("public_defines".into(), list(&b.public_defines));
+        }
+        if !b.defines_windows.is_empty() {
+            bt.insert("defines_windows".into(), list(&b.defines_windows));
+        }
+        if !b.public_defines_windows.is_empty() {
+            bt.insert("public_defines_windows".into(), list(&b.public_defines_windows));
         }
         if !b.link.is_empty() {
             bt.insert("link".into(), list(&b.link));
@@ -1007,12 +1021,16 @@ mod tests {
     #[test]
     fn requires_and_public_defines_are_read_written_and_checked() {
         let t: toml::Table = toml::from_str(
-            "log = { version = \"1\", build = { sources = [\"*.c\"], public_defines = [\"LOG_X\", \"LOG_V=2\"], link = [\"m\"], link_windows = [\"ws2_32\"], requires = { fmt = \">=10, <13\" } } }",
+            "log = { version = \"1\", build = { sources = [\"*.c\"], public_defines = [\"LOG_X\", \"LOG_V=2\"], defines_windows = [\"W=1\"], public_defines_windows = [\"WP\"], link = [\"m\"], link_windows = [\"ws2_32\"], requires = { fmt = \">=10, <13\" } } }",
         )
         .unwrap();
         let d = parse_table(&t).unwrap();
         let b = d[0].build.as_ref().unwrap();
         assert_eq!(b.public_defines, ["LOG_X", "LOG_V=2"]);
+        assert_eq!(
+            (&b.defines_windows[..], &b.public_defines_windows[..]),
+            (&["W=1".to_string()][..], &["WP".to_string()][..])
+        );
         assert_eq!((&b.link[..], &b.link_windows[..]), (&["m".to_string()][..], &["ws2_32".to_string()][..]));
         assert_eq!(b.requires, [("fmt".to_string(), ">=10, <13".to_string())]);
         assert_eq!(&parse_dependency("log", &to_value(&d[0])).unwrap(), &d[0], "it survives a round trip");
@@ -1022,6 +1040,8 @@ mod tests {
             ("requires = { fmt = \"^x\" }", "requires"),
             ("requires = [\"fmt\"]", "requires"),
             ("public_defines = [\"-DX\"]", "define"),
+            ("defines_windows = [\"-DX\"]", "define"),
+            ("public_defines_windows = [\"X=a b\"]", "define"),
             ("link = [\"-lm\"]", "link"),
             ("link_windows = [\"a b\"]", "link"),
         ] {
