@@ -174,6 +174,8 @@ std = "c11"             # default: the project's default for its language
 defines = ["HAVE_X"]    # -D flags for building the library
 public_defines = ["X_STATIC"]    # same, and also for every project that uses it
 requires = { fmt = "^11" }       # index libraries it is built against (and shared with the project)
+defines_windows = ["W=1"]        # the two defines lists above, only when building on Windows
+public_defines_windows = ["X_WIN"]
 link = ["m"]                     # system libraries to link (-lm)
 link_windows = ["ws2_32"]        # the same, on Windows only
 ```
