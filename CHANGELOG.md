@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Vendoring
+- `cforge vendor` locks and fetches every library, then copies each archive (named by its sha256) and the index recipe it was built from into `vendor/`. While `vendor/` exists, builds look there before the cache and the network, and use the vendored recipe for a locked version, so the project builds with an empty cache, no network and no index (`--frozen` included). The hashes in `cforge.lock` are still checked: a vendored file that does not match is refused. Run it again to refresh; files the lock no longer lists are removed. Commit the folder.
+
 ### Library index
 - Recipes can say `defines_windows` and `public_defines_windows`: the same as `defines`/`public_defines`, only when building on Windows (for a library that needs a different switch there).
 

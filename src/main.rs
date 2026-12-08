@@ -59,6 +59,7 @@ pub fn usage() -> ! {
     row("remove", "<name>", "Remove a library from cforge.toml and cforge.lock");
     row("lock", "", "Fetch and record whatever cforge.lock does not cover yet");
     row("sync", "", "Fetch and build every library so later builds need no network");
+    row("vendor", "", "Copy every locked library into vendor/ so the project builds with no network or index");
     row("update", "[name]", "Fetch libraries again and relock them");
     row("tree", "", "Show the project and its libraries");
     row("outdated", "", "List libraries (index or tag-pinned git) that have a newer release (needs the network)");
@@ -280,6 +281,7 @@ fn subcommand_help(cmd: &str, sub: Option<&str>) -> ! {
         ("remove", _) => Some("Usage: cforge remove <name>\n\nRemoves it from cforge.toml and cforge.lock. The shared cache keeps its files."),
         ("lock", _) => Some("Usage: cforge lock\n\nFetches and records what cforge.lock does not cover yet."),
         ("sync", _) => Some("Usage: cforge sync [--release]\n\nFetches and builds every library (tests' included) for the mode."),
+        ("vendor", _) => Some("Usage: cforge vendor\n\nLocks and fetches every library, then copies each archive and its index recipe into vendor/. While vendor/ exists, builds use it before the network (the hashes in cforge.lock are still checked). Commit the folder. Run it again to refresh; files the lock no longer lists are removed."),
         ("update", _) => Some("Usage: cforge update [name...]\n\nFetches the libraries again and relocks them; warns if content changed."),
         ("tree", _) => Some("Usage: cforge tree\n\nShows the project and its libraries, transitive ones indented."),
         ("install", _) => Some(
@@ -379,9 +381,9 @@ fn dependency_command(cmd: &str, args: &[String]) {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let f = flags::get();
     let policy = deps::Policy::from_flags();
-    let mut cache = Cache::standard();
+    let mut cache = Cache::standard().with_vendor(&root);
     cache.offline = policy == deps::Policy::Frozen;
-    if policy != deps::Policy::Update && matches!(cmd, "add" | "remove" | "lock" | "update") {
+    if policy != deps::Policy::Update && matches!(cmd, "add" | "remove" | "lock" | "update" | "vendor") {
         let flag = if f.frozen { "--frozen" } else { "--locked" };
         die(&format!("'{cmd}' changes cforge.toml or cforge.lock, which {flag} forbids"));
     }
@@ -401,6 +403,7 @@ fn dependency_command(cmd: &str, args: &[String]) {
         "lock" => depcmd::lock(&root, &cache),
         "update" => depcmd::update(&root, &cache, args),
         "sync" => depcmd::sync(&root, &cache, f.mode(), policy),
+        "vendor" => depcmd::vendor(&root, &cache, f.mode(), policy),
         "outdated" if f.frozen => Err("'outdated' needs the network, which --frozen forbids".to_string()),
         "outdated" => depcmd::outdated(&root, &cache).map(|t| println!("{t}")),
         "search" => depcmd::search(&cache, &args.join(" ")).map(|t| println!("{t}")),
@@ -556,7 +559,9 @@ fn main() {
         "list" | "deps" => {
             unavailable(cmd, "gone: `cforge tree` shows a project's libraries and `cforge search` finds one")
         }
-        "add" | "remove" | "lock" | "sync" | "update" | "tree" | "outdated" | "search" => dependency_command(cmd, args),
+        "add" | "remove" | "lock" | "sync" | "vendor" | "update" | "tree" | "outdated" | "search" => {
+            dependency_command(cmd, args)
+        }
         "toolchain" => match args.first().map(|s| s.as_str()) {
             Some("list") => toolchain::list(),
             Some("install") => toolchain_install(&args[1..]),

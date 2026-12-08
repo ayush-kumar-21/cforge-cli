@@ -83,6 +83,52 @@ pub fn sync(root: &Path, cache: &Cache, mode: Profile, policy: Policy) -> Result
     Ok(())
 }
 
+/// `cforge vendor`: copies every locked library's archive (and the index recipe it was
+/// built from) into `vendor/`, so the project builds with no network and no index. The
+/// sha256 in `cforge.lock` is still checked against each file; commit the folder.
+pub fn vendor(root: &Path, cache: &Cache, mode: Profile, policy: Policy) -> Result<(), String> {
+    let m = manifest::load(root)?;
+    deps::prepare_build(cache, &m, root, mode, true, policy)?;
+    let lock = crate::lockfile::load(root)?;
+    let dir = root.join("vendor");
+    let (archives, recipes) = (dir.join("archives"), dir.join("index"));
+    for d in [&archives, &recipes] {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let index = index::open(cache, false).ok();
+    let (mut keep_a, mut keep_r) = (Vec::new(), Vec::new());
+    for l in &lock.package {
+        if l.hash == "system" {
+            continue;
+        }
+        let from = cache.archives().join(&l.hash);
+        let to = archives.join(&l.hash);
+        if !to.is_file() {
+            std::fs::copy(&from, &to).map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))?;
+        }
+        keep_a.push(l.hash.clone());
+        if let Some(text) = index.as_ref().and_then(|i| i.raw(&l.name)) {
+            std::fs::write(recipes.join(format!("{}.toml", l.name)), text)
+                .map_err(|e| format!("{}: {e}", recipes.display()))?;
+            keep_r.push(format!("{}.toml", l.name));
+        }
+    }
+    // Leave nothing behind that the lock no longer lists.
+    for (d, keep) in [(&archives, &keep_a), (&recipes, &keep_r)] {
+        for e in std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?.flatten() {
+            if !keep.contains(&e.file_name().to_string_lossy().into_owned()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    crate::platform::status(&format!(
+        "Vendored {} librar{} into vendor/ (commit it; builds now need no network)",
+        keep_a.len(),
+        if keep_a.len() == 1 { "y" } else { "ies" }
+    ));
+    Ok(())
+}
+
 fn describe(l: &crate::lockfile::Locked) -> String {
     if l.hash == "system" {
         "system".to_string()

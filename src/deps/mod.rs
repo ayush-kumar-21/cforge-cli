@@ -27,6 +27,9 @@ pub struct Cache {
     pub untrusted_root: bool,
     /// Where the library index is fetched from; tests only (see `CFORGE_INDEX`).
     pub index: Option<String>,
+    /// The project's `vendor/` folder (made by `cforge vendor`), when it has one:
+    /// archives by hash and index recipes, used before the network.
+    pub vendor: Option<PathBuf>,
 }
 
 /// What a build may do about `cforge.lock`.
@@ -88,7 +91,29 @@ impl Cache {
             trust_all_hosts: false,
             untrusted_root: false,
             index: None,
+            vendor: None,
         }
+    }
+
+    /// Uses `<root>/vendor` for archives and recipes, if the project has one.
+    pub fn with_vendor(mut self, root: &Path) -> Cache {
+        let v = root.join("vendor");
+        self.vendor = v.is_dir().then_some(v);
+        self
+    }
+
+    /// An archive of the vendor folder, by hash. Callers still verify the hash.
+    fn vendored_archive(&self, hash: &str) -> Option<Vec<u8>> {
+        let ok = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| self.vendor.as_ref().and_then(|v| std::fs::read(v.join("archives").join(hash)).ok())).flatten()
+    }
+
+    /// The index recipe `cforge vendor` saved for `name`, if any.
+    pub fn vendored_recipe(&self, name: &str) -> Option<String> {
+        let v = self.vendor.as_ref()?;
+        crate::manifest::valid_name(name)
+            .then(|| std::fs::read_to_string(v.join("index").join(format!("{name}.toml"))).ok())
+            .flatten()
     }
     #[cfg(test)]
     pub fn at(root: &Path) -> Cache {
@@ -99,10 +124,11 @@ impl Cache {
             trust_all_hosts: cfg!(test),
             untrusted_root: false,
             index: None,
+            vendor: None,
         }
     }
 
-    fn archives(&self) -> PathBuf {
+    pub(crate) fn archives(&self) -> PathBuf {
         self.root.join("archives")
     }
     pub fn sources(&self) -> PathBuf {
@@ -225,7 +251,9 @@ pub fn resolve_one(
             expected.as_deref().unwrap_or("")
         )
     };
-    let cached = expected.as_ref().and_then(|h| std::fs::read(cache.archives().join(h)).ok());
+    let cached = expected
+        .as_ref()
+        .and_then(|h| std::fs::read(cache.archives().join(h)).ok().or_else(|| cache.vendored_archive(h)));
     let bytes = match cached {
         Some(b) => b,
         None => download_archive(cache, d, direct)?,
@@ -381,6 +409,41 @@ mod tests {
         assert_eq!(lock.get("zlib").unwrap().hash, sha(&a));
         assert!(cache.root.join("archives").join(sha(&a)).is_file());
         assert_eq!(std::fs::read(cache.root.join("sources").join(sha(&a)).join("a.c")).unwrap(), b"int a;");
+    }
+
+    #[test]
+    fn a_vendored_archive_stands_in_for_the_network_and_the_cache_but_not_for_the_hash() {
+        let s = Server::start();
+        let a = tar_gz(&[("a.c", b"int a;")]);
+        s.route("/z.tgz", Reply::Body(a.clone()));
+        let (cache, root) = cache_for("vendor", &s);
+        let m = manifest_of(&[url_dep("zlib", &s.url("/z.tgz"), &sha(&a))]);
+        let first = lock(&cache, &m, &root, None).unwrap();
+        // `cforge vendor` in miniature: the archive goes to <project>/vendor/archives/<hash>.
+        let project = temp("vendor_project");
+        std::fs::create_dir_all(project.join("vendor/archives")).unwrap();
+        std::fs::copy(cache.root.join("archives").join(sha(&a)), project.join("vendor/archives").join(sha(&a)))
+            .unwrap();
+        s.stop();
+        // A brand new cache, frozen, and no server: only the vendor folder can supply it.
+        let mut fresh = Cache::at(&temp("vendor_fresh")).with_vendor(&project);
+        fresh.offline = true;
+        let mut lock2 = first.clone();
+        let f = resolve_one(&fresh, &m.dependencies().unwrap()[0], &mut lock2, false, true).unwrap();
+        assert_eq!(std::fs::read(f.dir.join("a.c")).unwrap(), b"int a;");
+        // Without the vendor folder the same request fails.
+        let mut bare = Cache::at(&temp("vendor_bare"));
+        bare.offline = true;
+        assert!(resolve_one(&bare, &m.dependencies().unwrap()[0], &mut first.clone(), false, true).is_err());
+        // A vendored file that does not match the lock is refused.
+        std::fs::write(project.join("vendor/archives").join(sha(&a)), tar_gz(&[("a.c", b"evil")])).unwrap();
+        let mut tampered = Cache::at(&temp("vendor_tampered")).with_vendor(&project);
+        tampered.offline = true;
+        let e = match resolve_one(&tampered, &m.dependencies().unwrap()[0], &mut first.clone(), false, true) {
+            Err(e) => e,
+            Ok(_) => panic!("a tampered vendored archive was accepted"),
+        };
+        assert!(e.contains("refusing to use it"), "{e}");
     }
 
     #[test]
