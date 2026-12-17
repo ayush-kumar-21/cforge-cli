@@ -1,13 +1,11 @@
 name: ci
 
-# Push only, deliberately. Checks are recorded against a commit, not an event,
-# so a PR picks up the run its head commit already got here -- adding a
-# pull_request trigger would put two check runs with the same name on one SHA,
-# and branch protection reads whichever it likes. No branch filter, so a PR
-# from any branch arrives with its checks already green.
-# Trade-off: PRs from forks get no CI, since their commits never land here.
+# pull_request so PRs from forks get checks; push only on main so a same-repo
+# PR doesn't record two runs with the same check name on one commit.
 on:
   push:
+    branches: [main]
+  pull_request:
 
 # Superseded pushes to the same branch stop building. Safe here because each
 # push is its own SHA, so a cancelled run can never taint a later commit's
@@ -154,22 +152,9 @@ jobs:
           Write-Host "PSScriptAnalyzer: no errors or warnings"
 
       # Actually runs install.ps1 against the real, live repo -- not just
-      # lint. Static analysis alone would never have caught a wrong tag or
-      # a working-on-my-mental-model-but-not-on-real-Windows redirect
-      # resolution, since neither of us can run PowerShell locally.
-      # cforge.exe ending up on disk and reporting the right version is the
-      # only thing that actually proves the install flow still works.
-      #
-      # Skipped on a tag push specifically: a v*.*.* tag also triggers
-      # release.yml, and this step installs whatever release is *currently*
-      # published -- on the exact tag just pushed, that races release.yml's
-      # own publish job (confirmed: publish finished at 13:15:08, this step
-      # had already failed to find a release at 13:13:47). The commit was
-      # already green from its branch push moments earlier; skipping here
-      # avoids re-testing it against a release that may not exist yet,
-      # without touching the workflow's own trigger.
-      - if: github.ref_type != 'tag'
-        shell: pwsh
+      # lint. cforge.exe ending up on disk and reporting its version is the
+      # only thing that proves the install flow still works.
+      - shell: pwsh
         run: |
           .\install.ps1
           $exe = Join-Path $HOME ".local\bin\cforge.exe"
