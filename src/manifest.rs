@@ -184,6 +184,11 @@ pub struct BuildSpec {
     /// Files to copy inside the library's folder before building, (from, to):
     /// for headers a library ships as `*.prebuilt` or `*.in` that its own build generates.
     pub copy: Vec<(String, String)>,
+    /// Templates to fill in inside the library's folder before building, (template, output),
+    /// with the values in `config` (and `config_windows` on top, on Windows).
+    pub generate: Vec<(String, String)>,
+    pub config: Vec<(String, String)>,
+    pub config_windows: Vec<(String, String)>,
     pub std: Option<String>,
 }
 
@@ -475,6 +480,27 @@ fn copies(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// `config = { HAVE_ZLIB = true, NAME = "text", N = 3 }`: values a generated header is filled with,
+/// kept as text (`true` is "1", `false` is "0").
+fn config(v: Option<&toml::Value>, key: &str) -> Result<Vec<(String, String)>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let t = v.as_table().ok_or(format!("build.{key} must be a table of NAME = value"))?;
+    let mut out = Vec::new();
+    for (name, val) in t {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("build.{key} name {name:?} may only contain letters, digits and '_'"));
+        }
+        let text = match val {
+            toml::Value::Boolean(b) => if *b { "1" } else { "0" }.to_string(),
+            toml::Value::Integer(i) => i.to_string(),
+            toml::Value::String(s) if !s.chars().any(char::is_control) => s.clone(),
+            _ => return Err(format!("build.{key}.{name} must be true, false, a number or a one-line string")),
+        };
+        out.push((name.clone(), text));
+    }
+    Ok(out)
+}
+
 /// `requires = { fmt = "^11" }`: names of index libraries and their version requirements.
 fn requires(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
     let Some(v) = v else { return Ok(Vec::new()) };
@@ -578,6 +604,9 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 "link",
                 "link_windows",
                 "copy",
+                "generate",
+                "config",
+                "config_windows",
                 "std",
             ];
             // A key this cforge does not know would otherwise do nothing; say so (a recipe
@@ -598,6 +627,9 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                     .map_err(|e| bad(&e))?,
                 requires: requires(bt.get("requires")).map_err(|e| bad(&e))?,
                 copy: copies(bt.get("copy")).map_err(|e| bad(&e))?,
+                generate: copies(bt.get("generate")).map_err(|e| bad(&e.replace("build.copy", "build.generate")))?,
+                config: config(bt.get("config"), "config").map_err(|e| bad(&e))?,
+                config_windows: config(bt.get("config_windows"), "config_windows").map_err(|e| bad(&e))?,
                 link: strings(bt.get("link"), "build.link").map_err(|e| bad(&e))?,
                 link_windows: strings(bt.get("link_windows"), "build.link_windows").map_err(|e| bad(&e))?,
                 std: bt.get("std").and_then(|x| x.as_str()).map(String::from),
@@ -674,6 +706,12 @@ fn to_value(d: &Dependency) -> toml::Value {
         if !b.copy.is_empty() {
             let c = b.copy.iter().map(|(f, t)| (f.clone(), toml::Value::String(t.clone())));
             bt.insert("copy".into(), toml::Value::Table(c.collect()));
+        }
+        for (key, pairs) in [("generate", &b.generate), ("config", &b.config), ("config_windows", &b.config_windows)] {
+            if !pairs.is_empty() {
+                let c = pairs.iter().map(|(f, t)| (f.clone(), toml::Value::String(t.clone())));
+                bt.insert(key.into(), toml::Value::Table(c.collect()));
+            }
         }
         if !b.link.is_empty() {
             bt.insert("link".into(), list(&b.link));
@@ -1157,6 +1195,38 @@ mod tests {
             ("copy = { a = 1 }", "copy"),
             ("link = [\"-lm\"]", "link"),
             ("link_windows = [\"a b\"]", "link"),
+        ] {
+            let t: toml::Table = toml::from_str(&format!("a = {{ version = \"1\", build = {{ {bad} }} }}")).unwrap();
+            let e = parse_table(&t).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn generate_and_config_are_read_written_and_checked() {
+        let t: toml::Table = toml::from_str(
+            "g = { version = \"1\", build = { sources = [\"*.c\"], generate = { \"c.h.in\" = \"c.h\" }, config = { HAVE_Z = true, OFF_ONE = false, N = 3, DIR = \"/t\" }, config_windows = { W = true } } }",
+        )
+        .unwrap();
+        let d = parse_table(&t).unwrap();
+        let b = d[0].build.as_ref().unwrap();
+        assert_eq!(b.generate, [("c.h.in".to_string(), "c.h".to_string())]);
+        let cfg: std::collections::HashMap<_, _> = b.config.iter().cloned().collect();
+        assert_eq!(
+            (cfg["HAVE_Z"].as_str(), cfg["OFF_ONE"].as_str(), cfg["N"].as_str(), cfg["DIR"].as_str()),
+            ("1", "0", "3", "/t")
+        );
+        assert_eq!(b.config_windows, [("W".to_string(), "1".to_string())]);
+        assert_eq!(&parse_dependency("g", &to_value(&d[0])).unwrap(), &d[0], "it survives a round trip");
+        for (bad, why) in [
+            ("generate = { \"../a\" = \"b\" }", "generate"),
+            ("generate = { a = \"/etc/b\" }", "generate"),
+            ("generate = [\"a\"]", "generate"),
+            ("config = { \"A B\" = true }", "config"),
+            ("config = { A = 1.5 }", "config"),
+            ("config = { A = [1] }", "config"),
+            ("config_windows = { A = \"x\\ny\" }", "config_windows"),
+            ("config = [\"A\"]", "config"),
         ] {
             let t: toml::Table = toml::from_str(&format!("a = {{ version = \"1\", build = {{ {bad} }} }}")).unwrap();
             let e = parse_table(&t).unwrap_err();

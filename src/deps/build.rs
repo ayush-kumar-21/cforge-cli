@@ -153,6 +153,31 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             std::fs::copy(&src, &dst).map_err(|e| format!("dependency {name:?}: copying {from:?} to {to:?}: {e}"))?;
         }
     }
+    // Headers filled in from the library's own templates with the recipe's values. Always
+    // rewritten (only when the text differs, so a rebuild is not forced), since two recipes
+    // can use the same source folder; the text is part of the build key.
+    let mut vars: HashMap<String, String> = spec.config.iter().cloned().collect();
+    if cfg!(windows) {
+        vars.extend(spec.config_windows.iter().cloned());
+    }
+    let mut generated = Vec::new();
+    for (from, to) in &spec.generate {
+        let (src, dst) = (dir.join(from), dir.join(to));
+        let template = std::fs::read_to_string(&src).map_err(|e| {
+            format!(
+                "dependency {name:?}: build.generate template {from:?} is not a readable text file in the library: {e}"
+            )
+        })?;
+        let text = crate::deps::generate::render(&template, &vars);
+        if std::fs::read_to_string(&dst).ok().as_deref() != Some(text.as_str()) {
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("dependency {name:?}: {}: {e}", parent.display()))?;
+            }
+            std::fs::write(&dst, &text).map_err(|e| format!("dependency {name:?}: writing {to:?}: {e}"))?;
+        }
+        generated.push((to.clone(), text));
+    }
     let requires: Vec<Dependency> = spec
         .requires
         .iter()
@@ -207,7 +232,7 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
         m.link.windows = spec.link_windows.clone();
         return Ok(Prepared {
             manifest: m,
-            extras: Extras { library_only: true, ..Extras::default() },
+            extras: Extras { library_only: true, generated, ..Extras::default() },
             own_deps: requires,
             include_dirs,
         });
@@ -224,7 +249,8 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     m.link.libs = spec.link.clone();
     m.link.windows = spec.link_windows.clone();
     let own_includes: Vec<PathBuf> = spec.include.iter().map(PathBuf::from).collect();
-    let extras = Extras { sources: Some(files), own_includes, library_only: true, defines, ..Extras::default() };
+    let extras =
+        Extras { sources: Some(files), own_includes, library_only: true, defines, generated, ..Extras::default() };
     Ok(Prepared { manifest: m, extras, own_deps: requires, include_dirs })
 }
 
@@ -359,11 +385,12 @@ impl Walk<'_> {
             std::env::var(if m.project.language == Lang::C { "CFLAGS" } else { "CXXFLAGS" }).unwrap_or_default();
         let ident = crate::engine::state::tool_identity(crate::platform::command_parts(&compiler).0);
         let inputs = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             crate::flags::get().target,
             p.extras.sources,
             p.extras.own_includes,
             p.extras.defines,
+            p.extras.generated,
             p.extras.deps.iter().map(|b| (&b.include_dirs, &b.system_flags, &b.archives)).collect::<Vec<_>>()
         );
         let key = build_key(&fetched.locked.hash, &ident, self.mode, &m.project.standard, &cflags, &inputs);
@@ -604,6 +631,27 @@ mod tests {
         assert_eq!(p.own_deps[0].name, "fmt");
         assert_eq!(p.own_deps[0].source, Source::Index { req: "^11".into() });
         assert_eq!(p.extras.defines, ["LG_EXTERNAL"], "the library is built with its public defines too");
+    }
+
+    #[test]
+    fn build_generate_fills_a_template_from_config_and_the_text_is_in_the_build_inputs() {
+        let dir = tree("gen", &[("c.h.in", "#undef HAVE_Z\n#undef NOPE\n#define V \"@V@\"\n"), ("x.c", "int x;\n")]);
+        let mut d = dep("gn", spec(&["*.c"], &["."]));
+        {
+            let b = d.build.as_mut().unwrap();
+            b.generate = vec![("c.h.in".into(), "sub/c.h".into())];
+            b.config = vec![("HAVE_Z".into(), "1".into()), ("V".into(), "2.0".into())];
+        }
+        let p = prepare(&d, &dir).unwrap();
+        let want = "#define HAVE_Z 1\n#undef NOPE\n#define V \"2.0\"\n";
+        assert_eq!(std::fs::read_to_string(dir.join("sub/c.h")).unwrap(), want);
+        assert_eq!(p.extras.generated, [("sub/c.h".to_string(), want.to_string())]);
+        // a changed recipe rewrites the file; a missing template is an error
+        d.build.as_mut().unwrap().config = vec![("V".into(), "3".into())];
+        prepare(&d, &dir).unwrap();
+        assert!(std::fs::read_to_string(dir.join("sub/c.h")).unwrap().contains("#undef HAVE_Z"));
+        d.build.as_mut().unwrap().generate = vec![("nope.in".into(), "y.h".into())];
+        assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("template")));
     }
 
     #[test]

@@ -181,6 +181,9 @@ requires = { fmt = "^11" }       # index libraries it is built against (and shar
 defines_windows = ["W=1"]        # the two defines lists above, only when building on Windows
 public_defines_windows = ["X_WIN"]
 copy = { "cfg/x.h.prebuilt" = "x.h" }   # files copied inside the library before building
+generate = { "config.h.in" = "config.h" }   # templates filled in from `config`, written next to them
+config = { HAVE_ZLIB = true, DIR = "/t" }   # values for the templates: true, false, a number or a string
+config_windows = { HAVE_ISO_STRDUP = true } # the same, on Windows, over `config`
 link = ["m"]                     # system libraries to link (-lm)
 link_windows = ["ws2_32"]        # the same, on Windows only
 ```
@@ -188,6 +191,15 @@ link_windows = ["ws2_32"]        # the same, on Windows only
 With no sources and a headers folder it is header-only; sources in the top folder, `src/`, `source/` or `lib/` without a build table are an error. One language per
 library. Headers are added with `-isystem`, so a library's own warnings do not
 reach you.
+
+### Generated headers
+
+Some libraries make `config.h` at build time from a template. `generate` does that from values in
+the recipe. In a template, `#cmakedefine NAME [text]` becomes `#define NAME [text]` when `config` gives
+`NAME` a value other than 0, OFF, NO, FALSE or empty, and `/* #undef NAME */` otherwise;
+`#cmakedefine01 NAME` becomes `#define NAME 1` or `0`; an autoconf `#undef NAME` line becomes
+`#define NAME <value>` when `config` has one; `@NAME@` is replaced by its value (nothing if missing).
+The file is rewritten before every build and its text is part of the library's build key.
 
 ### Vendoring
 
