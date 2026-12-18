@@ -91,6 +91,17 @@ pub struct Link {
     pub windows: Vec<String>,
 }
 
+/// Extra compiler settings for the project's own code: more `-I` folders
+/// (relative to the project) and `-D` definitions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Build {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defines: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
     pub project: Project,
@@ -100,6 +111,8 @@ pub struct Manifest {
     pub paths: Paths,
     #[serde(default)]
     pub link: Link,
+    #[serde(default, skip_serializing_if = "Build::is_empty")]
+    pub build: Build,
     #[serde(default)]
     pub dependencies: toml::Table,
     #[serde(default, rename = "dev-dependencies")]
@@ -189,12 +202,37 @@ pub fn load(dir: &Path) -> Result<Manifest, String> {
     }
     validate_standard(m.project.language, &m.project.standard).map_err(|e| format!("{FILE}: {e}"))?;
     validate_names(&m).map_err(|e| format!("{FILE}: {e}"))?;
+    validate_build(&m.build).map_err(|e| format!("{FILE}: {e}"))?;
     validate_dependencies(&m).map_err(|e| format!("{FILE}: {e}"))?;
     // A cross build keeps its output apart from the native one: build/<target>/<mode>.
     if let Some(t) = crate::flags::get().target {
         m.paths.build = format!("{}/{t}", m.paths.build);
     }
     Ok(m)
+}
+
+impl Build {
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.defines.is_empty()
+    }
+}
+
+fn validate_build(b: &Build) -> Result<(), String> {
+    for i in &b.include {
+        if !is_plain_folder(i) {
+            return Err(format!("[build] include = {i:?} must be a folder inside the project"));
+        }
+    }
+    for d in &b.defines {
+        let name = d.split('=').next().unwrap_or("");
+        let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !d.chars().any(char::is_control);
+        if !ok {
+            return Err(format!("[build] defines = {d:?} must look like NAME or NAME=value"));
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_dependencies(m: &Manifest) -> Result<(), String> {
@@ -687,6 +725,7 @@ impl Manifest {
             toolchain: Toolchain::default(),
             paths: default_paths(),
             link: Link::default(),
+            build: Build::default(),
             dependencies: toml::Table::new(),
             dev_dependencies: toml::Table::new(),
         }
@@ -971,6 +1010,31 @@ mod tests {
         assert_eq!(m.project.standard, "c++17");
         assert_eq!(m.paths.src, "src");
         assert_eq!(m.paths.tests, "tests");
+    }
+
+    #[test]
+    fn build_table_reads_and_rejects_bad_values() {
+        let head = "[project]\nname = \"hi\"\nlanguage = \"cpp\"\nkind = \"bin\"\n";
+        let load_with = |tag: &str, build: &str| {
+            let d = temp(tag);
+            std::fs::write(d.join("cforge.toml"), format!("{head}[build]\n{build}")).unwrap();
+            load(&d)
+        };
+        let m =
+            load_with("b-ok", "include = [\"src\", \"third/party\"]\ndefines = [\"A\", \"V=\\\"2.0\\\"\"]\n").unwrap();
+        assert_eq!(m.build.include, ["src", "third/party"]);
+        assert_eq!(m.build.defines, ["A", "V=\"2.0\""]);
+        for bad in [
+            "include = [\"../x\"]",
+            "include = [\"/abs\"]",
+            "include = [\"-Ox\"]",
+            "defines = [\"-DX\"]",
+            "defines = [\"\"]",
+            "defines = [\"A B\"]",
+            "incldue = [\"src\"]",
+        ] {
+            assert!(load_with("b-bad", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
