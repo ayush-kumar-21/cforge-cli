@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+(nothing yet)
+
+## 0.2.2 — 2026-12-18
+
 ### Library index
 - Recipes can generate headers from the templates a library ships: `generate = { "config.h.in" = "config.h" }` filled from `config = { HAVE_ZLIB = true, ... }` (and `config_windows`). Understands `#cmakedefine`, `#cmakedefine01`, autoconf `#undef NAME` and `@NAME@`. This is what TagLib's `config.h` needed.
 
