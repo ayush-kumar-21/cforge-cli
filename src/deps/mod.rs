@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub mod archive;
 pub mod build;
 pub mod fetch;
+pub mod generate;
 pub mod index;
 pub mod system;
 #[cfg(test)]

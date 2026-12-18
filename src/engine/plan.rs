@@ -263,6 +263,8 @@ pub struct Extras {
     pub library_only: bool,
     /// `-D` definitions for a library built from a recipe.
     pub defines: Vec<String>,
+    /// Headers generated from templates, (path, text): part of the library's build key.
+    pub generated: Vec<(String, String)>,
     /// Built dependencies: `-isystem` their headers, link their archives and libraries.
     pub deps: Vec<crate::deps::build::Built>,
 }

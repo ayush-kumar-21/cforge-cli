@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Library index
+- Recipes can generate headers from the templates a library ships: `generate = { "config.h.in" = "config.h" }` filled from `config = { HAVE_ZLIB = true, ... }` (and `config_windows`). Understands `#cmakedefine`, `#cmakedefine01`, autoconf `#undef NAME` and `@NAME@`. This is what TagLib's `config.h` needed.
+
 ### Project settings
 - `[build]` in `cforge.toml`: `include = [...]` adds `-I` folders (relative to the project) and `defines = [...]` adds `-D` flags, for projects whose code includes from `src/` or needs a version define. Unknown keys under `[build]` are an error.
 

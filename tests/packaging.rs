@@ -215,8 +215,9 @@ fn a_missing_format_or_lint_tool_prints_one_hint_and_exits_1() {
     }
 }
 
-/// CMake is only named where cforge deals with projects made for it: `migrate`
-/// and the hint in `build.rs` that points such a project at `cforge migrate`.
+/// CMake is only named where cforge deals with projects made for it: `migrate`,
+/// the hint in `build.rs` that points such a project at `cforge migrate`, and
+/// `generate.rs`, which reads the `#cmakedefine` lines of the header templates libraries ship.
 #[test]
 fn no_cmake_wording_outside_migrate() {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -234,7 +235,7 @@ fn no_cmake_wording_outside_migrate() {
     let mut hits = Vec::new();
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "migrate.rs" {
+        if name == "migrate.rs" || name == "generate.rs" {
             continue;
         }
         for (i, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
