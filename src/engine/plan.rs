@@ -298,7 +298,9 @@ fn link_flags(deps: &[&crate::deps::build::Built]) -> Vec<String> {
 fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extras: &Extras) -> Result<Plan, String> {
     let lang = m.project.language;
     let mut extra = extra;
-    extra.extend(extras.defines.iter().map(|d| format!("-D{d}")));
+    extra.extend(extras.defines.iter().chain(&m.build.defines).map(|d| format!("-D{d}")));
+    let own_includes: Vec<PathBuf> =
+        extras.own_includes.iter().cloned().chain(m.build.include.iter().map(PathBuf::from)).collect();
     let std = opts.standard.clone().unwrap_or_else(|| m.project.standard.clone());
     crate::manifest::validate_standard(lang, &std)?;
     let (dev_deps, main_deps): (Vec<&crate::deps::build::Built>, Vec<&crate::deps::build::Built>) =
@@ -313,7 +315,7 @@ fn plan_with(m: &Manifest, root: &Path, opts: &Options, extra: Vec<String>, extr
         mode_dir: Path::new(&m.paths.build).join(opts.mode.dir_name()),
         include: PathBuf::from(&m.paths.include),
         extra,
-        inc: inc_flags(extras.own_includes.as_slice(), &main_deps),
+        inc: inc_flags(&own_includes, &main_deps),
         dep_archives: main_deps.iter().flat_map(|d| d.archives.iter().cloned()).collect(),
         dep_flags: link_flags(&main_deps),
         dev_inc: inc_flags(&[], &dev_deps),
@@ -552,6 +554,18 @@ mod tests {
 
     fn count(p: &Plan, k: StepKind) -> usize {
         p.steps.iter().filter(|s| s.kind == k).count()
+    }
+
+    #[test]
+    fn project_build_table_adds_include_folders_and_defines() {
+        let root = tree("buildtable", &["src/a.cpp"]);
+        let mut m = manifest(Lang::Cpp, Kind::Bin);
+        m.build.include = vec!["src".into(), "third".into()];
+        m.build.defines = vec!["VER=\"2\"".into(), "FLAG".into()];
+        let p = plan(&m, &root, &opts(Profile::Debug, false)).unwrap();
+        let line = p.steps.iter().find(|s| s.kind == StepKind::Compile).unwrap().argv.join(" ");
+        assert!(line.contains("-I src") && line.contains("-I third"), "{line}");
+        assert!(line.contains("-DVER=\"2\"") && line.contains("-DFLAG"), "{line}");
     }
 
     #[test]

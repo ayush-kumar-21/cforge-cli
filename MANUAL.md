@@ -91,6 +91,10 @@ build = "build"
 libs = ["m"]            # every platform
 windows = ["ws2_32"]    # Windows only
 
+[build]                 # optional; extra compiler settings for your own code
+include = ["src", "third_party"]   # more -I folders, inside the project
+defines = ["VERSION=\"2.0\"", "FAST"]  # -D flags, NAME or NAME=value
+
 [dependencies]          # libraries; see 'Libraries'
 zed = { url = "https://example.org/zed-1.0.tar.gz", sha256 = "..." }
 json = { git = "https://github.com/nlohmann/json", tag = "v3.11.3" }
