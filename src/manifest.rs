@@ -187,6 +187,9 @@ pub struct BuildSpec {
     /// Templates to fill in inside the library's folder before building, (template, output),
     /// with the values in `config` (and `config_windows` on top, on Windows).
     pub generate: Vec<(String, String)>,
+    /// Exact text replacements in the library's files before building, (file, find, replace):
+    /// for a release that does not compile with current compilers.
+    pub patch: Vec<(String, String, String)>,
     pub config: Vec<(String, String)>,
     pub config_windows: Vec<(String, String)>,
     pub std: Option<String>,
@@ -480,6 +483,29 @@ fn copies(v: Option<&toml::Value>) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// `patch = [{ file = "include/x.h", find = "old text", replace = "new text" }]`.
+fn patches(v: Option<&toml::Value>) -> Result<Vec<(String, String, String)>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let list = v.as_array().ok_or("build.patch must be a list of { file, find, replace } tables")?;
+    let mut out = Vec::new();
+    for item in list {
+        let t = item.as_table().ok_or("build.patch must be a list of { file, find, replace } tables")?;
+        if let Some(k) = t.keys().find(|k| !["file", "find", "replace"].contains(&k.as_str())) {
+            return Err(format!("build.patch has an unknown key {k:?} (known: file, find, replace)"));
+        }
+        let get = |k: &str| t.get(k).and_then(|x| x.as_str()).ok_or(format!("build.patch needs {k} = \"...\""));
+        let (file, find, replace) = (get("file")?, get("find")?, get("replace")?);
+        if !glob_ok(file) || file.contains('*') {
+            return Err(format!("build.patch file {file:?} must be a plain path inside the library's folder"));
+        }
+        if find.is_empty() || find == replace {
+            return Err(format!("build.patch for {file:?}: find must be text that differs from replace"));
+        }
+        out.push((file.to_string(), find.to_string(), replace.to_string()));
+    }
+    Ok(out)
+}
+
 /// `config = { HAVE_ZLIB = true, NAME = "text", N = 3 }`: values a generated header is filled with,
 /// kept as text (`true` is "1", `false` is "0").
 fn config(v: Option<&toml::Value>, key: &str) -> Result<Vec<(String, String)>, String> {
@@ -605,6 +631,7 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 "link_windows",
                 "copy",
                 "generate",
+                "patch",
                 "config",
                 "config_windows",
                 "std",
@@ -628,6 +655,7 @@ pub(crate) fn parse_dependency(name: &str, v: &toml::Value) -> Result<Dependency
                 requires: requires(bt.get("requires")).map_err(|e| bad(&e))?,
                 copy: copies(bt.get("copy")).map_err(|e| bad(&e))?,
                 generate: copies(bt.get("generate")).map_err(|e| bad(&e.replace("build.copy", "build.generate")))?,
+                patch: patches(bt.get("patch")).map_err(|e| bad(&e))?,
                 config: config(bt.get("config"), "config").map_err(|e| bad(&e))?,
                 config_windows: config(bt.get("config_windows"), "config_windows").map_err(|e| bad(&e))?,
                 link: strings(bt.get("link"), "build.link").map_err(|e| bad(&e))?,
@@ -706,6 +734,13 @@ fn to_value(d: &Dependency) -> toml::Value {
         if !b.copy.is_empty() {
             let c = b.copy.iter().map(|(f, t)| (f.clone(), toml::Value::String(t.clone())));
             bt.insert("copy".into(), toml::Value::Table(c.collect()));
+        }
+        if !b.patch.is_empty() {
+            let items = b.patch.iter().map(|(f, a, r)| {
+                let t = [("file", f), ("find", a), ("replace", r)];
+                toml::Value::Table(t.iter().map(|(k, v)| (k.to_string(), toml::Value::String((*v).clone()))).collect())
+            });
+            bt.insert("patch".into(), toml::Value::Array(items.collect()));
         }
         for (key, pairs) in [("generate", &b.generate), ("config", &b.config), ("config_windows", &b.config_windows)] {
             if !pairs.is_empty() {
@@ -1231,6 +1266,33 @@ mod tests {
             let t: toml::Table = toml::from_str(&format!("a = {{ version = \"1\", build = {{ {bad} }} }}")).unwrap();
             let e = parse_table(&t).unwrap_err();
             assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn patch_is_read_written_and_checked() {
+        let t: toml::Table = toml::from_str(
+            "p = { version = \"1\", build = { patch = [{ file = \"inc/a.h\", find = \"x = 1;\", replace = \"x = 2;\" }, { file = \"b.h\", find = \"#include <a>\", replace = \"#include <a>\\n#include <b>\" }] } }",
+        )
+        .unwrap();
+        let d = parse_table(&t).unwrap();
+        let b = d[0].build.as_ref().unwrap();
+        assert_eq!(b.patch[0], ("inc/a.h".to_string(), "x = 1;".to_string(), "x = 2;".to_string()));
+        assert_eq!(b.patch.len(), 2);
+        assert_eq!(&parse_dependency("p", &to_value(&d[0])).unwrap(), &d[0], "it survives a round trip");
+        for bad in [
+            "patch = [\"a\"]",
+            "patch = { file = \"a\" }",
+            "patch = [{ file = \"a.h\", find = \"x\" }]",
+            "patch = [{ file = \"../a.h\", find = \"x\", replace = \"y\" }]",
+            "patch = [{ file = \"*.h\", find = \"x\", replace = \"y\" }]",
+            "patch = [{ file = \"a.h\", find = \"\", replace = \"y\" }]",
+            "patch = [{ file = \"a.h\", find = \"x\", replace = \"x\" }]",
+            "patch = [{ file = \"a.h\", find = \"x\", replace = \"y\", more = 1 }]",
+        ] {
+            let t: toml::Table = toml::from_str(&format!("a = {{ version = \"1\", build = {{ {bad} }} }}")).unwrap();
+            let e = parse_table(&t).unwrap_err();
+            assert!(e.contains("patch"), "{bad}: {e}");
         }
     }
 

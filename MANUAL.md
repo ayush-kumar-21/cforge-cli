@@ -181,6 +181,7 @@ requires = { fmt = "^11" }       # index libraries it is built against (and shar
 defines_windows = ["W=1"]        # the two defines lists above, only when building on Windows
 public_defines_windows = ["X_WIN"]
 copy = { "cfg/x.h.prebuilt" = "x.h" }   # files copied inside the library before building
+patch = [{ file = "include/x.h", find = "old text", replace = "new text" }]   # fix a release in place, before building
 generate = { "config.h.in" = "config.h" }   # templates filled in from `config`, written next to them
 config = { HAVE_ZLIB = true, DIR = "/t" }   # values for the templates: true, false, a number or a string
 config_windows = { HAVE_ISO_STRDUP = true } # the same, on Windows, over `config`
@@ -191,6 +192,14 @@ link_windows = ["ws2_32"]        # the same, on Windows only
 With no sources and a headers folder it is header-only; sources in the top folder, `src/`, `source/` or `lib/` without a build table are an error. One language per
 library. Headers are added with `-isystem`, so a library's own warnings do not
 reach you.
+
+### Patching a release
+
+`patch` is for a release that no longer compiles with current compilers and has no newer tag. Each
+item replaces `find` with `replace` in `file` (a plain path inside the library) before it is built.
+The text must be found exactly once; a file that already contains `replace` is left alone, so
+repeating it is safe. A missing file or text is an error naming the library, which means the recipe
+no longer matches that release.
 
 ### Generated headers
 

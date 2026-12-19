@@ -153,6 +153,34 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             std::fs::copy(&src, &dst).map_err(|e| format!("dependency {name:?}: copying {from:?} to {to:?}: {e}"))?;
         }
     }
+    // Text replacements for a release that does not compile with current compilers. Applied
+    // once: a file that already has the replacement is left alone, and the text must be found
+    // exactly once otherwise. The source folder is shared by hash, so the patch is part of the
+    // build key (with the generated headers) to keep patched and unpatched builds apart.
+    let mut generated = Vec::new();
+    for (file, find, replace) in &spec.patch {
+        let path = dir.join(file);
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            format!("dependency {name:?}: build.patch file {file:?} is not a readable text file in the library: {e}")
+        })?;
+        if !text.contains(replace.as_str()) {
+            match text.matches(find.as_str()).count() {
+                1 => std::fs::write(&path, text.replacen(find.as_str(), replace, 1))
+                    .map_err(|e| format!("dependency {name:?}: patching {file:?}: {e}"))?,
+                0 => {
+                    return Err(format!(
+                        "dependency {name:?}: build.patch text not found in {file:?} (a different release?)"
+                    ))
+                }
+                n => {
+                    return Err(format!(
+                        "dependency {name:?}: build.patch text found {n} times in {file:?}, it must be unique"
+                    ))
+                }
+            }
+        }
+        generated.push((format!("{file} (patch)"), format!("{find}\n=>\n{replace}")));
+    }
     // Headers filled in from the library's own templates with the recipe's values. Always
     // rewritten (only when the text differs, so a rebuild is not forced), since two recipes
     // can use the same source folder; the text is part of the build key.
@@ -160,7 +188,6 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     if cfg!(windows) {
         vars.extend(spec.config_windows.iter().cloned());
     }
-    let mut generated = Vec::new();
     for (from, to) in &spec.generate {
         let (src, dst) = (dir.join(from), dir.join(to));
         let template = std::fs::read_to_string(&src).map_err(|e| {
@@ -652,6 +679,30 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("sub/c.h")).unwrap().contains("#undef HAVE_Z"));
         d.build.as_mut().unwrap().generate = vec![("nope.in".into(), "y.h".into())];
         assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("template")));
+    }
+
+    #[test]
+    fn build_patch_replaces_once_is_repeatable_and_errors_when_the_text_is_missing_or_ambiguous() {
+        let dir =
+            tree("patch", &[("a.h", "int f();\n#include <s>\nint g();\n"), ("x.c", "int x;\n"), ("dup.h", "q q\n")]);
+        let mut d = dep("pt", spec(&["*.c"], &["."]));
+        let set = |d: &mut Dependency, f: &str, a: &str, r: &str| {
+            d.build.as_mut().unwrap().patch = vec![(f.into(), a.into(), r.into())];
+        };
+        // the replacement contains the original text, as when adding a line after it
+        set(&mut d, "a.h", "#include <s>", "#include <s>\n#include <c>");
+        let p = prepare(&d, &dir).unwrap();
+        let want = "int f();\n#include <s>\n#include <c>\nint g();\n";
+        assert_eq!(std::fs::read_to_string(dir.join("a.h")).unwrap(), want);
+        assert_eq!(p.extras.generated.len(), 1, "the patch is part of the build key");
+        prepare(&d, &dir).unwrap(); // a second prepare (same shared folder) does not patch twice
+        assert_eq!(std::fs::read_to_string(dir.join("a.h")).unwrap(), want);
+        set(&mut d, "a.h", "not there", "y");
+        assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("not found")));
+        set(&mut d, "dup.h", "q", "r");
+        assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("2 times")));
+        set(&mut d, "nope.h", "q", "r");
+        assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("not a readable")));
     }
 
     #[test]
