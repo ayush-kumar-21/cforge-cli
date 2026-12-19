@@ -120,6 +120,17 @@ fn effective_defines(b: &manifest::BuildSpec, own: bool) -> Vec<String> {
     v
 }
 
+/// The text of `path` as the archive shipped it, saving a copy the first time.
+fn pristine(path: &Path) -> std::io::Result<String> {
+    let mut orig = path.as_os_str().to_owned();
+    orig.push(".cforge-orig");
+    let orig = PathBuf::from(orig);
+    if !orig.exists() {
+        std::fs::copy(path, &orig)?;
+    }
+    std::fs::read_to_string(&orig)
+}
+
 /// How to build the dependency `d` whose sources are in `dir`.
 pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
     let name = &d.name;
@@ -153,33 +164,43 @@ pub fn prepare(d: &Dependency, dir: &Path) -> Result<Prepared, String> {
             std::fs::copy(&src, &dst).map_err(|e| format!("dependency {name:?}: copying {from:?} to {to:?}: {e}"))?;
         }
     }
-    // Text replacements for a release that does not compile with current compilers. Applied
-    // once: a file that already has the replacement is left alone, and the text must be found
-    // exactly once otherwise. The source folder is shared by hash, so the patch is part of the
-    // build key (with the generated headers) to keep patched and unpatched builds apart.
+    // Text replacements for a release that does not compile with current compilers. The
+    // untouched file is kept as `<file>.cforge-orig` and the patches are always applied to it,
+    // so a changed recipe (the source folder is shared by hash) never patches patched text.
+    // Each find must be in the file exactly once. The patches are part of the build key.
     let mut generated = Vec::new();
+    let mut patched: Vec<(&str, String)> = Vec::new();
     for (file, find, replace) in &spec.patch {
-        let path = dir.join(file);
-        let text = std::fs::read_to_string(&path).map_err(|e| {
-            format!("dependency {name:?}: build.patch file {file:?} is not a readable text file in the library: {e}")
-        })?;
-        if !text.contains(replace.as_str()) {
-            match text.matches(find.as_str()).count() {
-                1 => std::fs::write(&path, text.replacen(find.as_str(), replace, 1))
-                    .map_err(|e| format!("dependency {name:?}: patching {file:?}: {e}"))?,
-                0 => {
-                    return Err(format!(
-                        "dependency {name:?}: build.patch text not found in {file:?} (a different release?)"
-                    ))
-                }
-                n => {
-                    return Err(format!(
-                        "dependency {name:?}: build.patch text found {n} times in {file:?}, it must be unique"
-                    ))
-                }
+        let i = match patched.iter().position(|(f, _)| f == file) {
+            Some(i) => i,
+            None => {
+                patched.push((file, pristine(&dir.join(file)).map_err(|e| {
+                    format!("dependency {name:?}: build.patch file {file:?} is not a readable text file in the library: {e}")
+                })?));
+                patched.len() - 1
+            }
+        };
+        let text = &mut patched[i].1;
+        match text.matches(find.as_str()).count() {
+            1 => *text = text.replacen(find.as_str(), replace, 1),
+            0 => {
+                return Err(format!(
+                    "dependency {name:?}: build.patch text not found in {file:?} (a different release?)"
+                ))
+            }
+            n => {
+                return Err(format!(
+                    "dependency {name:?}: build.patch text found {n} times in {file:?}, it must be unique"
+                ))
             }
         }
         generated.push((format!("{file} (patch)"), format!("{find}\n=>\n{replace}")));
+    }
+    for (file, text) in patched {
+        let path = dir.join(file);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&path, text).map_err(|e| format!("dependency {name:?}: patching {file:?}: {e}"))?;
+        }
     }
     // Headers filled in from the library's own templates with the recipe's values. Always
     // rewritten (only when the text differs, so a rebuild is not forced), since two recipes
@@ -697,6 +718,10 @@ mod tests {
         assert_eq!(p.extras.generated.len(), 1, "the patch is part of the build key");
         prepare(&d, &dir).unwrap(); // a second prepare (same shared folder) does not patch twice
         assert_eq!(std::fs::read_to_string(dir.join("a.h")).unwrap(), want);
+        // a changed patch is applied to the shipped text, not to the already patched one
+        set(&mut d, "a.h", "#include <s>", "#include <s>\n#include <d>");
+        prepare(&d, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.h")).unwrap(), want.replace("<c>", "<d>"));
         set(&mut d, "a.h", "not there", "y");
         assert!(prepare(&d, &dir).err().is_some_and(|e| e.contains("not found")));
         set(&mut d, "dup.h", "q", "r");
