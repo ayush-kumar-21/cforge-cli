@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+(nothing yet)
+
+## 0.2.3 — 2026-12-19
+
 ### Library index
 - Recipes can patch a release that no longer compiles: `patch = [{ file = "include/x.h", find = "old", replace = "new" }]` replaces exact text once, before building; the text must be found exactly once, and the patch is part of the library's build key.
 
