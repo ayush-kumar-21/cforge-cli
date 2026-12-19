@@ -34,7 +34,7 @@ pub fn tag_version(tag: &str) -> Option<Vec<u64>> {
         return None;
     }
     let start = tag.find(|c: char| c.is_ascii_digit())?;
-    tag[start..].split('.').map(|p| p.parse().ok()).collect::<Option<_>>()
+    tag[start..].split(['.', '_']).map(|p| p.parse().ok()).collect::<Option<_>>()
 }
 
 fn cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
@@ -342,6 +342,12 @@ pub fn concretize(cache: &Cache, d: &Dependency, lock: &Lock, refresh: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underscore_separated_tags_are_versions() {
+        assert_eq!(tag_version("curl-8_24_0"), Some(vec![8, 24, 0]));
+        assert!(satisfies("^8.24", "curl-8_24_0"));
+    }
 
     fn req(r: &str, v: &str) -> bool {
         Req::parse(r).unwrap().matches(&tag_version(v).unwrap())

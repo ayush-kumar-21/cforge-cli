@@ -197,8 +197,8 @@ reach you.
 
 `patch` is for a release that no longer compiles with current compilers and has no newer tag. Each
 item replaces `find` with `replace` in `file` (a plain path inside the library) before it is built.
-The text must be found exactly once; a file that already contains `replace` is left alone, so
-repeating it is safe. A missing file or text is an error naming the library, which means the recipe
+The text must be found exactly once. cforge keeps the file as shipped (`<file>.cforge-orig`)
+and always patches that, so building again, or with a changed recipe, is safe. A missing file or text is an error naming the library, which means the recipe
 no longer matches that release.
 
 ### Generated headers
