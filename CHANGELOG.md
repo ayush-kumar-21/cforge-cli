@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+(nothing yet)
+
+## 0.2.4 — 2026-12-19
+
 ### Library index
 - Tags that separate numbers with underscores (`curl-8_24_0`) are read as versions, so the lockfile matches them.
 - A changed `patch` is applied to the file as the library shipped it; before, an already cached source was patched a second time or refused.
